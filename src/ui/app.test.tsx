@@ -454,7 +454,7 @@ describe('konsey', () => {
     }
     await app.resize(60, 16);
     expect(app.frame()).toContain('vazgeç');
-    expect(app.frame()).toMatch(/\[konsey\] +model auto · efor auto/);
+    expect(app.frame()).toMatch(/\[konsey\] +claude auto  codex auto  agy yedek/);
     await app.press('/');
     fits(app.frame(), 60, 16);
   });
@@ -478,8 +478,8 @@ describe('konsey', () => {
       council: { codex: { model: 'gpt-b', effort: 'max' } },
     });
     const { app } = await start(controller, { columns: 100 });
-    expect(app.frame()).toContain('claude opus  codex gpt-b max  agy auto');
-    controller.set({ council: { codex: { off: true }, claude: { effort: 'high' } } });
+    expect(app.frame()).toContain('claude opus  codex gpt-b max  agy yedek');
+    controller.set({ council: { codex: { off: true }, claude: { effort: 'high' }, agy: { off: false } } });
     await wait(50);
     expect(app.frame()).toContain('claude opus high  agy auto');
   });

@@ -4,10 +4,13 @@ import type { Outcome } from './call.js';
 import type { Command, RunKind } from './commands.js';
 import type { SessionKey } from './history.js';
 
-export interface Chief { id: ProviderId; model: string }
+/** model yoksa CLI'ın kendi ayarı. */
+export interface Chief { id: ProviderId; model: string | undefined }
 /** Çalışmanın ayarları başta sabitlenir; sonradan yapılan seçim sonraki çalışmayı etkiler. */
 export interface Run {
   kind: RunKind; signal: AbortSignal; efforts: AppState['efforts']; models: AppState['models']; council: AppState['council']; chief: Chief;
+  /** Bu çalışmada kotası biten veya girişi düşenler; yeniden denenmez. */
+  spent: Set<ProviderId>;
 }
 export type RunCommand = Extract<Command, { type: 'run' }>;
 /** Ajanın sabit ayarları. */

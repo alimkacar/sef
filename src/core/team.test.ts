@@ -4,7 +4,8 @@ import { expect, it, vi } from 'vitest';
 import type { Plan, ProviderRequest, Task } from '../contracts/index.js';
 import { fileSystemOf } from '../workspace/data.js';
 import { validatePlan } from './plan.js';
-import { fail, gate, reply, settled, setup, structured, writes, type Script } from './testing/fakes.js';
+import { isTight, loadQuotas } from './quota.js';
+import { fail, gate, reply, settled, setup, structured, tempDir, writes, type Script } from './testing/fakes.js';
 
 const task = (id: string, worker: string, extra: Partial<Task> = {}): Task =>
   ({ id, title: `iş ${id}`, worker, instruction: `${id} yap`, acceptance: [], files: [`${id}.ts`], dependsOn: [], effort: 'high', ...extra });
@@ -125,7 +126,7 @@ it('/konsey: öneriler kimliksiz, plan onayla başlar; öneri sahibi kendi oturu
   kit.controller.answerPlan('');
   const state = await settled(kit.controller);
   expect(kit.calls.find((c) => c.taskId === 'g1')!.sessionId).toBe('claude-A');
-  expect(kit.ids().sort()).toEqual(['A', 'B', 'C', 'chief', 'chief', 'final', 'g1', 'g2']);
+  expect(kit.ids().sort()).toEqual(['A', 'B', 'chief', 'chief', 'final', 'g1', 'g2']); // agy yedektir
   expect(state.phase).toBe('review');
 });
 
@@ -148,6 +149,7 @@ it('iki öneri hazırken çok geciken üye beklenmez; ajanın kendi kopyasına v
     A: gate().script, chief: structured(plan([task('g1', 'B')])),
     g1: async function* (req, signal) { yield* writes({ 'g1.ts': '1' }, `[g1.ts](file://${req.desk}/g1.ts#L1) ve ${req.desk}/a.ts`)(req, signal); },
   }, { graceMs: 1 });
+  kit.controller.submit('/konsey agy açık');
   kit.controller.submit('/konsey iş');
   await approval(kit);
   expect(kit.controller.getSnapshot().tasks[0]!.status).toBe('cancelled');
@@ -164,6 +166,7 @@ it('/devam geç kalan üyeyi bırakır; soru varken boş onay geçmez; geçersiz
     chief: (req, signal) => structured(tries++ ? plan([task('g1', 'B')], { questions: ['hangisi?'] }) : plan([task('g1', 'Z')]), 'sef')(req, signal),
     g1: writes({ 'g1.ts': '1' }),
   });
+  kit.controller.submit('/konsey agy açık');
   kit.controller.submit('/konsey iş');
   await vi.waitFor(() => expect(kit.controller.getSnapshot().tasks.filter((t) => t.status === 'done')).toHaveLength(2), { timeout: 4000 });
   kit.controller.submit('/devam');
@@ -173,6 +176,56 @@ it('/devam geç kalan üyeyi bırakır; soru varken boş onay geçmez; geçersiz
   expect(kit.controller.getSnapshot()).toMatchObject({ phase: 'approval', message: { level: 'error' } });
   kit.controller.submit('/onay');
   expect((await settled(kit.controller)).phase).toBe('review');
+});
+
+it('kotası biten ajanın işi yarım diffiyle başkasına, şefliği ötekine geçer', async () => {
+  const half: Script = async function* (req, signal) {
+    writeFileSync(join(req.desk, 'g1.ts'), 'yarım kod\n');
+    yield* fail('limit', 'quota')(req, signal);
+  };
+  const byClaude = (bad: Script, good: Script): Script => (req, signal) => (kit.calls.at(-1)!.by === 'claude' ? bad : good)(req, signal);
+  const planned = structured(plan([task('g1', 'claude'), task('g2', 'agy')]));
+  const scripts = { chief: planned, g1: byClaude(half, writes({ 'g1.ts': 'tam\n' }, 'g1 bitti')), g2: writes({ 'g2.ts': '2\n' }), final: reply('birleşti') };
+  let kit = team(scripts);
+  const by = (id: string) => kit.calls.filter((c) => c.taskId === id).map((c) => c.by);
+  kit.controller.submit('/orch iş');
+  const state = await settled(kit.controller);
+  expect([by('g1'), by('final')]).toEqual([['claude', 'codex'], ['codex']]); // biten ajan aynı çalışmada yeniden denenmez
+  expect(kit.calls.filter((c) => c.taskId === 'g1')[1]!.prompt).toContain('+yarım kod');
+  expect(kit.calls.find((c) => c.taskId === 'final')!.prompt).toContain('Kullanıcının isteği:\niş'); // planı yapmayan şef isteği de görür
+  expect(state.review!.files.map((f) => f.path)).toEqual(['g1.ts', 'g2.ts']);
+  expect(state.review!.diff).not.toContain('yarım kod');
+  expect(state.tasks.find((x) => x.id === 'g1')).toMatchObject({ status: 'done', provider: 'codex', notice: expect.stringContaining('claude sürdüremedi') });
+
+  kit = team({ ...scripts, chief: byClaude(fail('limit', 'quota'), planned) });
+  kit.controller.submit('/orch iş');
+  await settled(kit.controller);
+  expect([by('chief'), by('g1'), by('final')]).toEqual([['claude', 'codex'], ['codex'], ['codex']]);
+});
+
+it('kota: dar olan şefe söylenir, dolu üyenin yerine yedek girer, son bilinen kota sonraki açılışa kalır', async () => {
+  const soon = Date.now() + 20 * 60_000;
+  const later = Date.now() + 5 * 86_400_000;
+  expect([
+    isTight({ windows: [{ label: '5s', usedPercent: 85, resetsAt: soon }] }), // birazdan sıfırlanır: harcanabilir
+    isTight({ windows: [{ label: '7g', usedPercent: 75, resetsAt: later }] }),
+    isTight({ windows: [{ label: '7g', usedPercent: 50, resetsAt: later }] }),
+  ]).toEqual([false, true, false]);
+
+  const quotaPath = join(tempDir(), 'quotas.json');
+  const kit = team({ chief: structured(plan([task('g1', 'A')])) }, { quotaPath });
+  kit.providers.claude.limit = { windows: [{ label: '7g', usedPercent: 75, resetsAt: later }] };
+  kit.providers.codex.limit = { windows: [{ label: '5s', usedPercent: 95, resetsAt: later }] };
+  kit.controller.submit('ısın'); // kotalar ilk işten sonra da okunur
+  await settled(kit.controller);
+  await vi.waitFor(() => expect(existsSync(quotaPath)).toBe(true));
+  await vi.waitFor(() => expect(kit.controller.getSnapshot().quotas.codex).toBeDefined());
+  kit.controller.submit('/konsey iş');
+  await approval(kit);
+  expect(kit.calls.filter((c) => /^[AB]$/.test(c.taskId)).map((c) => c.by).sort()).toEqual(['agy', 'claude']);
+  expect(kit.calls.find((c) => c.taskId === 'chief')!.prompt).toMatch(/Uygulayıcılar: \w \(kotası dar\), \w\. Kotası dar olana yalnız küçük iş ver/);
+  kit.controller.cancel();
+  expect(loadQuotas(quotaPath).claude!.windows[0]!.usedPercent).toBe(75);
 });
 
 it('klon kararı yolun gerçek diskine göre verilir', () => {

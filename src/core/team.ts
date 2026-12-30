@@ -7,7 +7,7 @@ import type { Outcome } from './call.js';
 import { validatePlan } from './plan.js';
 import { chiefKey, type SessionKey } from './history.js';
 import { changedNote, requestPrompt, type Result } from './prompts.js';
-import { linkTo, type Ask, type Link, type Profile, type Run, type Result as Offer, type RunCommand, type Talk } from './run.js';
+import { linkTo, type Ask, type Chief, type Link, type Profile, type Run, type Result as Offer, type RunCommand, type Talk } from './run.js';
 import { runDag } from './scheduler.js';
 import type { createStore } from './store.js';
 import {
@@ -33,6 +33,11 @@ export interface Kit {
   /** Projenin anlık görüntüsü: bütün masaların ortak başlangıcı. */
   snapshot(run: Run): Promise<string>;
   members(run: Run, council: boolean): Promise<{ seats: ProviderId[]; workers: ProviderId[] }>;
+  /** Kotası yeni iş almaya yeter mi; tight: yeter ama bu hızla sıfırlanmadan biter. */
+  fits(id: ProviderId): boolean;
+  tight(id: ProviderId): boolean;
+  /** Şefin kotası biterse yerine geçebilecek olan. */
+  backupChief(run: Run): Promise<Chief | undefined>;
   profile(run: Pick<Run, 'efforts' | 'models'>, id: ProviderId, planned?: Task['effort']): Profile;
   seatProfile(run: Run, id: ProviderId): Profile;
   chiefProfile(run: Run): Profile;
@@ -71,8 +76,27 @@ export function createTeam(kit: Kit) {
   const addTasks = (views: readonly TaskView[]) => store.set({ tasks: [...store.current().tasks, ...views] }, true);
   const taskOf = (id: string) => store.current().tasks.find((t) => t.id === id);
 
-  const asChief = (run: Run, taskId: string, base: string, work: (link: Link, history: string) => Promise<Outcome>) =>
-    kit.converse(run, { key: chiefKey(run.chief.id), provider: run.chief.id, taskId, model: run.chief.model, base }, work);
+  /** Ajan hizmet dışı mı kaldı: aynı işi başkası sürdürebilir. */
+  function isSpent(run: Run, provider: ProviderId, outcome: Outcome): boolean {
+    if (outcome.type === 'error' && ['quota', 'auth'].includes(outcome.code)) run.spent.add(provider);
+    return run.spent.has(provider);
+  }
+  const handOver = (taskId: string, from: ProviderId, to: ProviderId): void =>
+    store.task(taskId, { provider: to, model: undefined, error: undefined, endedAt: undefined, text: '', notice: `${from} sürdüremedi (kota veya giriş); iş ${to} ajanına geçti` }, true);
+
+  /** Şefin oturumunda bir tur. Şefin kotası biterse şeflik bu çalışma için ötekine geçer; yeni şef konuşmayı geçmişten alır. */
+  async function asChief(run: Run, taskId: string, base: string, work: (link: Link, history: string) => Promise<Outcome>): Promise<Outcome> {
+    const ask = () => kit.converse(run, { key: chiefKey(run.chief.id), provider: run.chief.id, taskId, model: run.chief.model, base }, work);
+    const known = run.spent.has(run.chief.id);
+    const outcome = known ? undefined : await ask();
+    if (outcome && (outcome.type === 'done' || !isSpent(run, run.chief.id, outcome) || run.signal.aborted)) return outcome;
+    const backup = await kit.backupChief(run);
+    if (!backup) return outcome ?? ask();
+    handOver(taskId, run.chief.id, backup.id);
+    kit.info(`Uyarı: ${run.chief.id} şefliği sürdüremedi; bu işin şefi ${backup.id}`);
+    run.chief = backup;
+    return ask();
+  }
 
   /**
    * Üyeler birbirini görmeden önerir. En az iki öneri hazırsa kalanlar, o ana kadar geçen süre kadar daha beklenir:
@@ -109,17 +133,18 @@ export function createTeam(kit: Kit) {
 
   /** Plan; konseyde veya soru varsa kullanıcı onaylayana kadar şef düzeltir. */
   async function decide(run: Run, base: string, workers: readonly Worker[], first: (history: string) => string): Promise<Plan> {
-    const { chief } = run;
-    const profile = kit.chiefProfile(run);
     const desk = await workspace.openDesk(CHIEF_DESK, base);
-    addTasks([kit.view('chief', chief.id, 'Şef: plan')]);
-    let prompt = first;
+    addTasks([kit.view('chief', run.chief.id, 'Şef: plan')]);
+    let revision: { note: string; plan: string } | undefined;
     for (;;) {
       store.set({ phase: 'planning', plan: undefined }, true);
       let plan: Plan | undefined;
       const outcome = await asChief(run, 'chief', base, async (link, history) => {
-        const result = await kit.structured(run, 'chief', chief.id, {
-          profile, desk, link, prompt: prompt(history), schema: PlanSchema, json: PLAN_JSON, check: (value) => validatePlan(value, workers),
+        // Oturum yeniyse (şef değişti veya CLI oturumu bulamadı) düzeltilecek planı da görmesi gerekir.
+        const prompt = !revision ? first(history) : link.sessionId ? revisePrompt(revision.note)
+          : [first(history), `Bu istek için hazırlanmış plan:\n${revision.plan}`, revisePrompt(revision.note)].join('\n\n');
+        const result = await kit.structured(run, 'chief', run.chief.id, {
+          profile: kit.chiefProfile(run), desk, link, prompt, schema: PlanSchema, json: PLAN_JSON, check: (value) => validatePlan(value, workers),
         });
         plan = result.value;
         return result.outcome;
@@ -136,7 +161,7 @@ export function createTeam(kit: Kit) {
       const note = await kit.abortable(new Promise<string | null>((resolve) => { answerPlan = resolve; }), run.signal)
         .finally(() => { answerPlan = undefined; });
       if (note === null) return plan;
-      prompt = () => revisePrompt(note);
+      revision = { note, plan: text };
     }
   }
 
@@ -165,8 +190,12 @@ export function createTeam(kit: Kit) {
       return lane;
     };
 
-    const runTask = async (task: Task): Promise<boolean> => {
-      const provider = providerOf(task);
+    /** Planın seçtiği ajan; hizmet dışı kaldıysa payı en rahat olan öteki. */
+    const available = (wanted: ProviderId): ProviderId | undefined => (!run.spent.has(wanted) ? wanted
+      : workers.map((w) => w.provider).filter((id) => !run.spent.has(id) && kit.fits(id)).sort((a, b) => Number(kit.tight(a)) - Number(kit.tight(b)))[0]);
+
+    /** Bir ajanın denemesi. left: önceki ajanın yarım bıraktığı değişiklik. */
+    async function attempt(task: Task, provider: ProviderId, left: string): Promise<{ outcome: Outcome; left: string }> {
       const lane = take(provider);
       const profile = kit.profile(own && provider === chief.id ? { ...run, models: { ...run.models, [provider]: chief.model } } : run, provider, task.effort);
       try {
@@ -177,22 +206,41 @@ export function createTeam(kit: Kit) {
         const start = needed.length ? (await workspace.save(lane.desk, 'önceki görevler')).version : lane.version ?? base;
         const work = (link: Link, history: string) => kit.answer(run, task.id, provider, {
           profile, desk, link,
-          prompt: workPrompt({ task, plan, history, fresh: !lane.used || !link.sessionId, conflicts, results: needed.map((r) => ({ label: r.id, text: r.text })) }),
+          prompt: workPrompt({ task, plan, history, left, fresh: !lane.used || !link.sessionId, conflicts, results: needed.map((r) => ({ label: r.id, text: r.text })) }),
         });
         const outcome = lane.key ? await kit.converse(run, { key: lane.key, provider, taskId: task.id, model: profile.model, base: start }, work)
           : await work(lane.session, lane.version ? changedNote(await workspace.changed(lane.version, start)) : '');
-        if (outcome.type !== 'done') return false;
+        if (outcome.type !== 'done') {
+          // Yarım iş yeni ajana diff olarak gider, dosyalarına karışmaz: derlenmeyen kodu ayıklamak zorunda kalmasın.
+          const half = isSpent(run, provider, outcome) ? await workspace.save(lane.desk, 'yarım kalan') : undefined;
+          return { outcome, left: half?.files.length ? (await workspace.review(start, half.version)).diff : left };
+        }
         lane.session = linkTo(outcome);
         lane.used = true;
         lane.version = await kit.save(task.id, lane.desk, task.title, lane.key);
         results.set(task.id, { provider, text: outcome.text, version: lane.version, lane: { key: lane.key ?? provider, provider, desk: lane.desk, profile } });
-        return true;
+        return { outcome, left: '' };
       } catch (error) {
-        if (!run.signal.aborted) kit.finishTask(task.id, { type: 'error', code: 'unknown', message: kit.errorText(error) });
-        return false;
+        const outcome: Outcome = run.signal.aborted ? { type: 'cancelled' } : { type: 'error', code: 'unknown', message: kit.errorText(error) };
+        kit.finishTask(task.id, outcome);
+        return { outcome, left };
       } finally {
         lane.busy = false;
       }
+    }
+
+    const runTask = async (task: Task): Promise<boolean> => {
+      let left = '';
+      let provider = providerOf(task);
+      for (let next = available(provider); next; next = available(provider)) {
+        if (next !== provider) handOver(task.id, provider, next);
+        provider = next;
+        const tried = await attempt(task, provider, left);
+        if (tried.outcome.type === 'done') return true;
+        if (!isSpent(run, provider, tried.outcome) || run.signal.aborted) return false;
+        left = tried.left;
+      }
+      return false;
     };
     await runDag(plan.tasks.map((t) => ({ ...t, provider: providerOf(t) })), runTask, (task, why) => store.task(task.id, { status: why }, true), run.signal, PARALLEL);
     return results;
@@ -240,17 +288,21 @@ export function createTeam(kit: Kit) {
 
     let text = done[0]?.text ?? '';
     let unresolved: string[] = [];
-    const chief = { key: chiefKey(run.chief.id), provider: run.chief.id, desk: CHIEF_DESK, profile: kit.chiefProfile(run) };
+    const byChief = () => ({ key: chiefKey(run.chief.id), provider: run.chief.id, desk: CHIEF_DESK, profile: kit.chiefProfile(run), base });
     // Tek görevde sonucun sahibi onu yapan ajandır; birleştirme veya düzeltme olduysa şef.
-    let result: Offer = plan.tasks.length === 1 ? { ...done[0]!.lane, base, version: done[0]!.version } : { ...chief, base, version: base };
+    let result: Offer = plan.tasks.length === 1 ? { ...done[0]!.lane, base, version: done[0]!.version } : { ...byChief(), version: base };
     const ownFinal = () => addTasks([kit.view('final', run.chief.id, plan.tasks.length ? 'Birleştirme ve son test' : 'Yanıt')]);
     if (plan.tasks.length !== 1) {
       ownFinal();
       const desk = await workspace.openDesk(CHIEF_DESK, base);
       const conflicts = await workspace.merge(CHIEF_DESK, done.map((r) => r.version));
-      const outcome = await asChief(run, 'final', base, (link) => kit.answer(run, 'final', run.chief.id, {
-        profile: chief.profile, desk, link, toSummary: true,
-        prompt: finalPrompt({ plan, conflicts, results: views.map((t) => ({ label: `${t.id} ${t.title}`, text: t.status === 'done' ? results.get(t.id)!.text : `BAŞARISIZ: ${t.error ?? 'atlandı'}` })) }),
+      const outcome = await asChief(run, 'final', base, (link, history) => kit.answer(run, 'final', run.chief.id, {
+        profile: kit.chiefProfile(run), desk, link, toSummary: true,
+        prompt: finalPrompt({
+          plan, conflicts, results: views.map((t) => ({ label: `${t.id} ${t.title}`, text: t.status === 'done' ? results.get(t.id)!.text : `BAŞARISIZ: ${t.error ?? 'atlandı'}` })),
+          // Planı bu oturumda yapmamış şef isteği ve konuşmayı bilmez.
+          ...(link.sessionId ? {} : { unaware: { request: command.text, history } }),
+        }),
       }));
       kit.check(run);
       if (outcome.type === 'done') text = outcome.text;
@@ -259,7 +311,7 @@ export function createTeam(kit: Kit) {
         kit.fail(`Şef birleştirmeyi tamamlayamadı (${problemOf(outcome)}); ajanların raporları ayrı ayrı gösteriliyor`);
       }
       if (plan.tasks.length) {
-        result.version = await kit.save('final', CHIEF_DESK, 'birleştirme', chief.key);
+        result = { ...byChief(), version: await kit.save('final', CHIEF_DESK, 'birleştirme', chiefKey(run.chief.id)) };
         unresolved = await workspace.unresolved(CHIEF_DESK, conflicts);
       }
     }
@@ -268,7 +320,7 @@ export function createTeam(kit: Kit) {
     if (plan.risk && plan.tasks.length && !unresolved.length && result.version !== base) {
       if (!taskOf('final')) ownFinal();
       const checked = await independentReview(run, command, plan, base, result.version, workers, new Set(done.map((r) => r.provider)));
-      if (checked.version !== result.version) result = { ...chief, base, version: checked.version };
+      if (checked.version !== result.version) result = { ...byChief(), version: checked.version };
       alerts += list(ALERTS.open, checked.issues.map((i) => `${i.path}: ${i.problem}`));
       if (checked.reply) text = `${text}\n\n${checked.reply}`;
     }
@@ -290,13 +342,16 @@ export function createTeam(kit: Kit) {
       if (council) await propose(run, seats, command, base, slices);
 
       const proposed = seats.filter((s) => s.text);
-      const workers: Worker[] = council ? [
-        ...seats.filter((s) => s.text || s.late).map((s) => ({ label: s.label, provider: s.provider, proposed: Boolean(s.text) })),
-        // Konseye alınmayan ajanlar da iş yapabilir; önerisi hatayla düşen yapamaz.
-        ...able.filter((id) => !seats.some((s) => s.provider === id)).map((provider, i) => ({ label: LABELS[seats.length + i]!, provider, proposed: false })),
-      ] : able.map((provider) => ({ label: provider, provider, proposed: false }));
+      // Konseyde ad yerine harf; öneri yazmayan ajanlar da iş yapabilir, önerisi hatayla düşen yapamaz.
+      const labels = new Map(seats.map((s) => [s.provider, s]));
+      const workers = able.filter((id) => !labels.has(id) || labels.get(id)!.text || labels.get(id)!.late).map((provider, i): Worker => ({
+        label: council ? labels.get(provider)?.label ?? LABELS[seats.length + i]! : provider, provider,
+        proposed: Boolean(labels.get(provider)?.text), tight: kit.tight(provider),
+      }));
+      if (!workers.length) throw new Error('İş verilebilecek ajan yok (kota)');
       const plan = await decide(run, base, workers, (history) => planPrompt({
-        history, slices, workers, chief: council ? undefined : able.find((id) => id === run.chief.id), request: command.text, proposals: proposed.map((s): Result => ({ label: `Öneri ${s.label}`, text: s.text! })),
+        history, slices, workers, // Payı daralan şef tek işi kendine almaz.
+        chief: council || (kit.tight(run.chief.id) && workers.length > 1) ? undefined : able.find((id) => id === run.chief.id), request: command.text, proposals: proposed.map((s): Result => ({ label: `Öneri ${s.label}`, text: s.text! })),
       }));
       let results: Awaited<ReturnType<typeof execute>> = new Map();
       if (plan.tasks.length) {

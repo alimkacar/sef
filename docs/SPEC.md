@@ -21,10 +21,11 @@ TypeScript (ESM, NodeNext), Ink 8, zod 4, vitest. Arayüz dili Türkçe. Tipler:
 
 ## Şefli iş (`core/team.ts`)
 Tek motor: `[öneriler] → plan → [onay] → paralel iş → birleştirme → [denetim] → inceleme`. Fazlar: `proposing`, `planning`, `approval`, `running`, `merging`, `review`.
-- Öneri yalnız `/konsey`'dedir: üyeler paralel ve birbirini görmeden yazar. Harfleri her çalışmada karışır; şef kimin yazdığını görmez. Düşen üye kalanları durdurmaz. Yalnız süresi dolan üye iş yapmaya aday kalır. İki öneri hazır olunca kalanlar en çok bir o kadar süre daha beklenir (en az 60 sn): ilk gerçek konseyde iki öneri 71 sn'de hazırken üçüncüsü 370 sn sürmüştü.
-- Plan (`PlanSchema`, `validatePlan`): 0-6 görev. Birbirine bağlı olmayan iki görev aynı dosyayı alamaz. Geçersiz plan aynı oturumda düzeltilir. Onay `/konsey`'de her zaman, `/orch`'ta yalnız şefin sorusu varsa istenir.
+- Öneri yalnız `/konsey`'dedir: üyeler paralel ve birbirini görmeden yazar (`seatsFor`: Claude ve Codex; `RESERVE` olan agy yalnız ikisinden biri uygun değilse veya kullanıcı `açık` dediyse). Harfleri her çalışmada karışır; şef kimin yazdığını görmez. Düşen üye kalanları durdurmaz. Yalnız süresi dolan üye iş yapmaya aday kalır. İki öneri hazır olunca kalanlar en çok bir o kadar süre daha beklenir (en az 60 sn): ilk gerçek konseyde iki öneri 71 sn'de hazırken üçüncüsü 370 sn sürmüştü.
+- Plan (`PlanSchema`, `validatePlan`): 0-6 görev. Konseyde şef harmanlamaz, bir öneriyi omurga alır; ayrılıklar `decisions`'ta "Ayrılık: …" olarak, kullanıcı tercihi gerektirenler `questions`'ta görünür. Birbirine bağlı olmayan iki görev aynı dosyayı alamaz. Geçersiz plan aynı oturumda düzeltilir. Onay `/konsey`'de her zaman, `/orch`'ta yalnız şefin sorusu varsa istenir.
 - İş: ajan başına en çok iki görev aynı anda. İlki ajanın ana masasında ve oturumunda, paralel ikincisi geçici masada. `/orch`'ta şef kendine düşen görevi planladığı oturumda ve masada yapar: projeyi okumuştur, ayrı bir oturum baştan okurdu (ilk denemede o işin %15'i). İş bölünmüyorsa tek görevi kendine verir. Bağımlı görev öncekilerin sürümü birleştirilmiş masada başlar ve ajana, bildiği dosyalardan hangilerinin değiştiği söylenir. Düşen görevin bağımlısı atlanır, diğerlerinin işi kalır.
 - Birleştirme: şef sonuçları kendi masasında birleştirir, çakışmayı çözer, projenin testini bir kez koşar ve yanıtı yazar. Tek görevde bu çağrı yoktur; sıfır görevde şef yalnız yanıtlar.
+- Devir: `quota` veya `auth` ile düşen ajan `run.spent`'e yazılır ve o çalışmada bir daha denenmez. Görev, payı uygun olan başka ajana temiz masada verilir; yarım değişiklik yalnız diff olarak isteme girer. Şef düşerse `backupChief` (Claude ↔ Codex) yeni oturumda konuşma geçmişi, istek ve planla sürdürür.
 - Denetim: yalnız `plan.risk` doluysa, bir kez; önce işi yapmamış sağlayıcı seçilir. Bulgu varsa şef bir kez düzeltir. Bulgular `summary` başına `ALERTS.open` başlığıyla yazılır.
 
 Çağrı sayısı (n görev): `/orch` 1 görevde 2, n görevde n+2. `/konsey` buna üye sayısını ekler. Riskte +1, bulgu varsa +2.
@@ -39,7 +40,7 @@ Kural: yeni bir kontrol adımı eklenmez; kontrol gerekiyorsa var olan dört nok
 - Düzeltme (`revise`): sonucun sahibi (tek görevde ajan, birleştirmede şef) aynı oturum ve masada sürdürür; diff yine projenin ilk haline göre çıkar. Olmazsa önceki inceleme geri gelir.
 - `session_lost` geçmişle bir kez yeni oturum açar. Kota, giriş, zaman aşımı ve iptal oturumu silmez; `crash`/`protocol`/`unknown` üst üste ikincide yeniler.
 - Model: kullanıcının seçimi > CLI ayarı; şef `models.chief` > `models.claude` > `opus`. Efor: kullanıcı > plan > CLI.
-- Kotası %90'ı geçen ajan plana alınmaz; konsey üyesiyse kalır. Ücretli API'ye geçiş yok.
+- Kota (`core/quota.ts`): %90'ı geçen ajana iş verilmez, konseyde yerine yedek girer; başka uygun ajan yoksa kalır. `isTight`: kalan pay < sıfırlanmaya kalan sürenin oranı; şefin istemine "kotası dar" olarak girer ve payı daralan şef tek işi kendine almaz. Claude kotasını ancak ilk yanıtta bildirdiği için son bilinenler `quotas.json`'da saklanır, sıfırlanan pencere atılır. Ücretli API'ye geçiş yok.
 - Konuşmalar `~/.local/state/sef/sessions/<kök özeti>/<id>.json` (0600), kilidi bir pencerededir. `-p` geçmişe dokunmaz.
 
 ## Sağlayıcılar
@@ -62,4 +63,4 @@ Yerel macOS uygulaması sef'i alt süreç olarak çalıştırır; ağ yok, konu�
 - İnceleme: önce uyarılar, sonra özet, dosya listesi (yeni/silinecek), satır numaralı diff. `y` uygula, `d` düzelt, `n` reddet, ←/→ dosya.
 
 ## Ölçüm
-`~/.local/state/sef/runs.jsonl`: sağlayıcı, model, efor, mod, aşama (`step`), aynı isteğin kimliği (`run`), araç sayısı, ilk token, süre, token, sonuç kodu. İstem, kod, yanıt ve yol yazılmaz.
+`~/.local/state/sef/runs.jsonl`: sağlayıcı, model, efor, mod, aşama (`step`), aynı isteğin kimliği (`run`), araç sayısı, ilk token, süre, token, sonuç kodu. Kullanıcının kararı ayrı satırdır (`decision`): sonucun sahibi, dosya ve satır sayısı, incelemeye kadar beklenen süre. İstem, kod, yanıt ve yol yazılmaz.

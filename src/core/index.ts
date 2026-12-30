@@ -1,5 +1,5 @@
 import {
-  PROVIDERS,
+  PROVIDERS, RESERVE,
   type AppState, type Controller, type Decision, type Effort, type ErrorCode, type FileSlice, type JsonSchema, type ModelSlot,
   type Provider, type ProviderHealth, type ProviderId, type ProviderRequest, type Review, type Skill, type TaskView, type Turn, type Usage, type Workspace,
 } from '../contracts/index.js';
@@ -12,18 +12,19 @@ import { block, changedNote, correctionPrompt, historyBlock, parseObject, repair
 import { linkTo, type Ask, type Chief, type Link, type Profile, type Run, type Result, type RunCommand, type Talk } from './run.js';
 import { createStore } from './store.js';
 import { missingRules } from '../workspace/rules.js';
+import { isTight, loadQuotas, nearLimit, QUOTA_LIMIT, saveQuotas, seatsFor } from './quota.js';
 import { CHIEF_DESK, createTeam, type Kit } from './team.js';
 
 /** Şef olabilenler. */
 const CHIEFS: readonly ProviderId[] = ['claude', 'codex'];
 const chiefName = (models: AppState['models'], catalog: AppState['catalog']): string => {
   const { id, model } = chiefOf(models, catalog);
-  return `${id} ${model}`;
+  return `${id} ${model ?? 'auto'}`;
 };
 /** Yüksek eforda uzun düşünme kesilmesin; kullanıcı her an iptal edebilir. */
 const TIMEOUT_MS = 60 * 60_000;
-const QUOTA_LIMIT = 90;
 const MAX_LOG = 200;
+const QUOTA_WAIT_MS = 1_500;
 /** Claude önbelleği 1 saat yaşar. */
 const WARM_MS = 55 * 60_000;
 const LONG_CONTEXT = 120_000;
@@ -89,6 +90,8 @@ export function createController(options: {
   historyDir?: string;
   /** Konsey önerilerinin harf sırası için; testte sabitlenir. */
   random?: () => number;
+  /** Son bilinen kotaların saklandığı dosya; verilmezse saklanmaz. */
+  quotaPath?: string;
   /** Geç kalan konsey üyesine tanınan en kısa ek süre; testte kısaltılır. */
   graceMs?: number;
 }): Controller {
@@ -106,7 +109,7 @@ export function createController(options: {
     root: workspace.root, history: last?.turns ?? [], skills, files: [],
     mode: last?.mode ?? 'direct', chief: chiefName(last?.models ?? {}, {}), target: last?.target ?? CHIEF,
     efforts: last?.efforts ?? {}, models: last?.models ?? {}, council: last?.council ?? {}, catalog: {}, phase: 'idle',
-    sentRefs: [], tasks: [], summary: '', quotas: {}, health: {},
+    sentRefs: [], tasks: [], summary: '', quotas: loadQuotas(options.quotaPath), health: {},
   });
   let abort: AbortController | undefined;
   /** Onay bekleyen sonuç; at: incelemenin açıldığı an. */
@@ -204,18 +207,17 @@ export function createController(options: {
       // liste yalnız tamamlama içindir; ad yine elle yazılabilir
     }
   }
-  const loadQuotas = () => Promise.all(options.providers.map(async (provider) => {
+  const refreshQuotas = () => Promise.all(options.providers.map(async (provider) => {
     try {
       const quota = await provider.quota();
       if (quota && !closing) store.set({ quotas: { ...store.current().quotas, [provider.id]: quota } });
     } catch {
       // kota bilgisi isteğe bağlı
     }
-  }));
-  const firstQuotas = loadQuotas();
+  })).then(() => saveQuotas(options.quotaPath, store.current().quotas));
+  const firstQuotas = refreshQuotas();
 
-  const nearLimit = (id: ProviderId): boolean =>
-    store.current().quotas[id]?.windows.some((w) => w.usedPercent >= QUOTA_LIMIT) ?? false;
+  const near = (id: ProviderId): boolean => nearLimit(store.current().quotas[id]);
   const usable = (h: ProviderHealth): boolean => h.available && h.authMode !== 'api';
 
   /** Kullanıcının açıkça seçtiği sağlayıcı: uyarıyla çalışır, ücretli API'ye asla geçmez. */
@@ -223,7 +225,7 @@ export function createController(options: {
     const h = await health(id, run.signal);
     if (h.authMode === 'api') throw new Error(`${id} API anahtarıyla girişli; ücretli kullanım engellendi`);
     if (!h.available) info(`Uyarı: ${id} kullanılamıyor görünüyor${h.reason ? ` (${h.reason})` : ''}`);
-    else if (nearLimit(id)) info(`Uyarı: ${id} kotası %${QUOTA_LIMIT} üzerinde`);
+    else if (near(id)) info(`Uyarı: ${id} kotası %${QUOTA_LIMIT} üzerinde`);
   }
 
   // --- Dosyalar ---
@@ -308,7 +310,7 @@ export function createController(options: {
   }
   function chiefProfile({ chief, efforts }: Pick<Run, 'chief' | 'efforts'>): Profile {
     const effort = supported(chief.id, chief.model, efforts.chief ?? efforts[chief.id] ?? CHIEF_EFFORT);
-    return { model: chief.model, ...(effort ? { effort } : {}), system: SYSTEM };
+    return { ...(chief.model ? { model: chief.model } : {}), ...(effort ? { effort } : {}), system: SYSTEM };
   }
   function seatProfile(run: Pick<Run, 'efforts' | 'models' | 'council'>, id: ProviderId): Profile {
     const { model = run.models[id], effort = run.efforts[id] } = run.council[id] ?? {};
@@ -330,7 +332,9 @@ export function createController(options: {
     const now = settings();
     const { id } = now.chief;
     if (mode === 'orch') return [{ key: chiefKey(id), provider: id, desk: CHIEF_DESK, profile: chiefProfile(now) }];
-    const ids = mode === 'direct' ? [target] : PROVIDERS.filter((p) => mode === 'compare' || !now.council[p]?.off);
+    const known = store.current().health;
+    const ids = mode === 'direct' ? [target] : mode === 'compare' ? PROVIDERS
+      : seatsFor(now.council, (p) => (!known[p] || usable(known[p])) && !near(p));
     return ids.map((p) => ({ key: p, provider: p, desk: p, profile: mode === 'council' ? seatProfile(now, p) : profile(now, p) }));
   }
   /** Onların masasını ve sürecini istek gelmeden açar; model çağrısı yapmaz. */
@@ -533,7 +537,7 @@ export function createController(options: {
     await ensureExplicit(run, target);
     const base = await ask(run, [target], command);
     const task = store.current().tasks[0]!;
-    if (task.error) fail(`${target} ${task.error}`);
+    if (task.error) fail(`${target} ${task.error}${task.error.startsWith('quota') ? ' Konuşma başka ajanla kaldığı yerden sürer, ör. /' + PROVIDERS.find((id) => id !== target && !near(id)) + ' devam et' : ''}`);
     if (task.status !== 'done') return;
     if (task.text) store.set({ summary: task.text }, true);
     const version = await save(target, target, titleOf(command.text), target);
@@ -545,8 +549,8 @@ export function createController(options: {
     const ids = states.filter(([, h]) => usable(h)).map(([id]) => id);
     if (!ids.length) throw new Error('Kullanılabilir sağlayıcı yok');
     store.set({ tasks: ids.map((id) => view(id, id, titleOf(command.text))) }, true);
-    const near = ids.filter(nearLimit);
-    if (near.length) info(`Uyarı: kota %${QUOTA_LIMIT} üzerinde: ${near.join(', ')}`);
+    const full = ids.filter(near);
+    if (full.length) info(`Uyarı: kota %${QUOTA_LIMIT} üzerinde: ${full.join(', ')}`);
     await ask(run, ids, command);
     if (run.signal.aborted) return;
     for (const { id } of store.current().tasks.filter((t) => t.status === 'done')) {
@@ -560,22 +564,34 @@ export function createController(options: {
   const kit: Kit = {
     store, workspace, info, fail, errorText, abortable, view, finishTask, read, snapshot, save, answer, structured, openReview, profile, chiefProfile, seatProfile, converse,
     random: options.random ?? Math.random, graceMs: options.graceMs ?? 60_000,
+    fits: (id) => !near(id), tight: (id) => isTight(store.current().quotas[id]),
+    async backupChief(run: Run): Promise<Chief | undefined> {
+      const id = CHIEFS.find((c) => c !== run.chief.id)!;
+      if (near(id) || run.spent.has(id) || !usable(await health(id, run.signal))) return undefined;
+      return { id, model: run.models[id] ?? (id === CHIEF ? 'opus' : undefined) };
+    },
     check(run: Run): void {
       if (run.signal.aborted) throw new Cancelled();
     },
     /** Öneri yazacaklar ve iş yapabilecekler; şef kullanılamıyorsa hata. */
     async members(run: Run, council: boolean): Promise<{ seats: ProviderId[]; workers: ProviderId[] }> {
+      // Açılışta sorulan kotalar gelmediyse kısa süre beklenir; iş kime verilecek buna bağlıdır.
+      await Promise.race([firstQuotas, new Promise((done) => { setTimeout(done, QUOTA_WAIT_MS).unref(); })]);
       const states = await Promise.all(PROVIDERS.map(async (id) => [id, usable(await health(id, run.signal))] as const));
       const able = states.filter(([, ok]) => ok).map(([id]) => id);
       if (!able.includes(run.chief.id)) throw new Error(`Şef ${run.chief.id} kullanılamıyor (/model şef … ile değiştir)`);
-      const wanted = council ? PROVIDERS.filter((id) => !run.council[id]?.off) : [];
+      const fit = (id: ProviderId) => able.includes(id) && !near(id);
+      const wanted = council ? seatsFor(run.council, fit) : [];
       const seats = wanted.filter((id) => able.includes(id));
       if (council && !seats.length) throw new Error('Konseyde kullanılabilir üye yok (ör. /konsey codex açık)');
-      const workers = able.filter((id) => seats.includes(id) || !nearLimit(id));
+      const workers = able.some(fit) ? able.filter(fit) : seats;
       if (!workers.length) throw new Error('İş verilebilecek ajan yok (kota)');
-      const absent = wanted.filter((id) => !able.includes(id));
-      const near = able.filter(nearLimit);
-      const warnings = [absent.length ? `konseye katılamıyor: ${absent.join(', ')}` : '', near.length ? `kota %${QUOTA_LIMIT} üzerinde: ${near.join(', ')}` : ''].filter(Boolean);
+      const absent = council ? PROVIDERS.filter((id) => id !== RESERVE && !run.council[id]?.off && !seats.includes(id)) : [];
+      const full = able.filter(near);
+      const warnings = [
+        absent.length ? `konseye katılamıyor: ${absent.join(', ')}${seats.includes(RESERVE) ? `; yerine ${RESERVE} katıldı` : ''}` : '',
+        full.length ? `kota %${QUOTA_LIMIT} üzerinde: ${full.join(', ')}` : '',
+      ].filter(Boolean);
       if (warnings.length) info(`Uyarı: ${warnings.join('; ')}`);
       return { seats, workers };
     },
@@ -589,7 +605,7 @@ export function createController(options: {
     const target = command.target ?? current;
     const controller = new AbortController();
     abort = controller;
-    const run: Run = { kind, signal: controller.signal, ...settings() };
+    const run: Run = { kind, signal: controller.signal, spent: new Set(), ...settings() };
     workspace.beginRun();
     const turns = allTurns(store.current());
     store.set({
@@ -630,7 +646,7 @@ export function createController(options: {
           persist();
           releaseIdle();
         }
-        if (!closing) void loadQuotas();
+        if (!closing) void refreshQuotas();
       }
     })();
   }
@@ -688,11 +704,11 @@ export function createController(options: {
   const seatText = (id: ProviderId, seats: AppState['council']) => {
     const { efforts, models } = store.current();
     const seat = seats[id];
-    return `${id} ${seat?.off ? 'kapalı' : `${seat?.model ?? models[id] ?? 'auto'} · efor ${seat?.effort ?? efforts[id] ?? 'auto'}`}`;
+    return `${id} ${seat?.off ? 'kapalı' : id === RESERVE && seat?.off === undefined ? 'yedek' : `${seat?.model ?? models[id] ?? 'auto'} · efor ${seat?.effort ?? efforts[id] ?? 'auto'}`}`;
   };
   function setSeat({ target, name, level, off }: Extract<Command, { type: 'seat' }>): void {
     const { council: seats, models } = store.current();
-    let { model, effort, off: closed = false } = seats[target] ?? {};
+    let { model, effort, off: closed } = seats[target] ?? {};
     if (name && name !== 'auto' && !knownModel([target], name)) return fail(unknownModel([target], name));
     if (name) model = name === 'auto' ? undefined : name;
     if (level) {
@@ -704,7 +720,7 @@ export function createController(options: {
     }
     if (off !== undefined) closed = off;
     else if (name ?? level) closed = false;
-    const next = { ...seats, [target]: { ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...(closed ? { off: true } : {}) } };
+    const next = { ...seats, [target]: { ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...(closed || (closed === false && target === RESERVE) ? { off: closed } : {}) } };
     store.set({ council: next });
     info(councilText(next));
   }

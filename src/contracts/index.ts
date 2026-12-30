@@ -3,6 +3,8 @@ import { z } from 'zod';
 
 export const PROVIDERS = ['claude', 'codex', 'agy'] as const;
 export type ProviderId = (typeof PROVIDERS)[number];
+/** Konseyin yedeği: açıkça `açık` denmedikçe yalnız iki uygun üye yoksa katılır. İlk gerçek konseyde önerisi 370 sn sürdü, ötekiler 71 sn'de hazırdı. */
+export const RESERVE: ProviderId = 'agy';
 export type Mode = 'direct' | 'compare' | 'orch' | 'council';
 /** Üç CLI'ın ortak düzeyleri, artan sırada. */
 export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
@@ -81,7 +83,7 @@ export interface ModelInfo { id: string; efforts?: readonly Effort[]; note?: str
 /** Model ve eforu seçilebilen yerler; chief: baş ajan (/orch ve /konsey planı, sentezi). */
 export type ModelSlot = ProviderId | 'chief';
 /** Konsey üyesinin ayarı; boş alanlarda /model ve /effort seçimi, o da yoksa CLI'ın ayarı geçerlidir. */
-export interface Seat { model?: string; effort?: Effort; off?: boolean }
+export interface Seat { model?: string; effort?: Effort; /** yok: varsayılan (yedekte bekler); false: kullanıcı açtı */ off?: boolean }
 export type Council = Partial<Record<ProviderId, Seat>>;
 export interface Provider {
   readonly id: ProviderId;

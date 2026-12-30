@@ -22,7 +22,7 @@ Projenin `AGENTS.md`, `CLAUDE.md` ve `GEMINI.md` kurallarını bütün ajanlar g
 |---|---|---|
 | Soru, küçük ve orta iş | `metin` | Seçili ajan yapar, aynı oturumda sürer |
 | Parçalara ayrılan iş | `/orch iş` | Şef planlar, ajanlar paralel yapar, şef birleştirir; iş bölünmüyorsa kendisi yapar |
-| Yolu belli olmayan, önemli iş | `/konsey iş` | Üç ajan bağımsız plan yazar, şef tek plana indirir, sen onaylarsın, ajanlar yapar |
+| Yolu belli olmayan, önemli iş | `/konsey iş` | Claude ve Codex birbirinden bağımsız plan yazar, şef birini seçer, ayrılıkları sana gösterir, sen onaylarsın, ajanlar yapar |
 | İkinci görüş | `/compare soru` | Hepsi aynı anda yanıtlar, dosya değişmez |
 
 Küçük işi bölme, tek ajana ver: ilk gerçek denemede `/orch`'un planı ve birleştirmesi 95 sn ekledi, paralellik 39 sn kazandırdı.
@@ -35,12 +35,18 @@ Yalnız dört yerde kontrol vardır:
 4. Son söz senin: tek diff. `y` uygular, `n` reddeder, `d` düzelttirir: notunu yazarsın, işi yapan ajan kaldığı yerden tek çağrıyla düzeltir.
 
 ### Konsey
-1. **Öneri:** Üyeler projeyi birbirini görmeden inceler ve kanıtıyla plan yazar. İki öneri hazırken geç kalan, o ana kadar geçen süre kadar daha beklenir (en az 1 dk), sonra onsuz planlanır. Hiç beklemek istemezsen `/devam`. Hep aynı üye geç kalıyorsa önerisi boşa kota harcar: eforunu düşür (`/konsey agy medium`) ya da çıkar (`/konsey agy kapalı`).
-2. **Plan:** Şef önerileri kimin yazdığını bilmeden tek planda birleştirir.
+1. **Öneri:** Üyeler projeyi birbirini görmeden inceler ve kanıtıyla kısa bir plan yazar. Varsayılan üyeler Claude ve Codex'tir; `agy` yedektir: biri kapalıysa veya kotası dolduysa yerine girer. Üçünü birden istersen `/konsey agy açık`. Üç üyeli konseyde ikisi hazırken geç kalan, o ana kadar geçen süre kadar daha beklenir (en az 1 dk). Hiç beklemek istemezsen `/devam`.
+2. **Plan:** Şef önerileri kimin yazdığını bilmeden okur, harmanlamaz: en sağlam olanı seçer, ötekinden yalnız doğruladığı eksikleri alır. Ayrıştıkları noktaları planda "Ayrılık" olarak görürsün; karar senin tercihine bağlıysa sana sorar.
 3. **Onay:** Boş `Enter` onaylar; metin yazıp `Enter` dersen plan ona göre düzelir; `Ctrl+C` vazgeçer. Şef soru sorduysa yanıtla ya da `/onay` yaz.
 4. **İş:** Görevler paralel yapılır. Öneri yazan ajan işine aynı oturumda devam eder.
 
 `/orch` aynı akışın öneri ve onay adımı olmayan halidir; şefin sorusu varsa yine sorar.
+
+### Üç abonelik tek havuz
+- Şef, kimin kotasının dar olduğunu bilir ve hacimli işi ötekilere verir. "Dar", kalan payın sıfırlanmaya kalan süreye yetmemesidir; yirmi dakika sonra sıfırlanacak dolu bir pencere dar sayılmaz, çünkü kullanılmayan payı yanar.
+- Kotası biten ajanın işi başkasına geçer. Yarım kalan değişikliği yeni ajan diff olarak görür, dosyalarına karışmaz.
+- Şefin kotası biterse o işin şefliği ötekine (Claude veya Codex) geçer.
+- Kotası %90'ı geçen ajana yeni iş verilmez. Tek ajanla çalışırken kota biterse konuşma `/codex devam et` gibi bir komutla başka ajanda sürer.
 
 ## Komutlar
 | Girdi | Ne yapar |
@@ -73,4 +79,4 @@ Konuşma aynı klasörde kaldığı yerden sürer. Hedef değişince yeni ajan �
 - Okunan dosyaların içeriği ilgili sağlayıcıya gider. Ne yapıldığı `Tab`, `1` ile görünür.
 - API anahtarıyla ücretli kullanıma geçilmez.
 
-Masalar `~/.local/state/sef/work/`, konuşmalar `~/.local/state/sef/sessions/` altındadır; silmek için klasörü sil. Ölçümler ve `y`/`n`/`d`/`/geri` kararların `runs.jsonl` dosyasına yazılır (istem, kod ve yanıt içermez). Mimari: `docs/SPEC.md`.
+Masalar `~/.local/state/sef/work/`, konuşmalar `~/.local/state/sef/sessions/` altındadır; silmek için klasörü sil. Son bilinen kotalar `quotas.json` dosyasındadır. Ölçümler ve `y`/`n`/`d`/`/geri` kararların `runs.jsonl` dosyasına yazılır (istem, kod ve yanıt içermez). Mimari: `docs/SPEC.md`.

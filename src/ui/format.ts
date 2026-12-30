@@ -3,7 +3,7 @@
  * Renk kuralı: ajan rengi yalnız kimliktir (kim konuşuyor); yeşil, sarı ve kırmızı yalnız durumdur; gerisi kalın veya soluktur.
  */
 import { homedir } from 'node:os';
-import { PROVIDERS, type AppState, type Decision, type Phase, type ProviderId, type TaskStatus, type TaskView, type Usage } from '../contracts/index.js';
+import { PROVIDERS, RESERVE, type AppState, type Decision, type Phase, type ProviderId, type TaskStatus, type TaskView, type Usage } from '../contracts/index.js';
 import { sanitize, truncate, width } from './text.js';
 
 export type Tone = 'code' | 'warn' | 'error' | 'ok' | ProviderId;
@@ -128,7 +128,7 @@ function lastModel(state: AppState, id: string): string | undefined {
 
 const TARGET_HINT: Record<(typeof TARGETS)[number]['command'], string> = {
   claude: "claude'a yaz", codex: "codex'e yaz", agy: "agy'ye yaz", compare: 'Üçüne birden sor',
-  orch: 'İşi yaz, şef bölsün, ajanlar paralel yapsın', konsey: 'İşi yaz, üç model planlasın, sen onayla',
+  orch: 'İşi yaz, şef bölsün, ajanlar paralel yapsın', konsey: 'İşi yaz, iki model planlasın, sen onayla',
 };
 /** Boş girişte Enter'ın ne yapacağını söyler. */
 export function placeholder(state: AppState): string {
@@ -149,10 +149,11 @@ function settings(state: AppState): Line {
   }
   const council = state.mode === 'council';
   const ids = PROVIDERS.filter((id) => !(council && state.council[id]?.off));
+  const waiting = (id: ProviderId) => council && id === RESERVE && state.council[id]?.off === undefined;
   if (!ids.length) return [{ text: 'açık üye yok', tone: 'warn' }];
   const chosen = ids.map((id) => {
     const seat = council ? state.council[id] : undefined;
-    return { id, text: [seat?.model ?? state.models[id], seat?.effort ?? state.efforts[id]].filter(Boolean).join(' ') };
+    return { id, text: waiting(id) ? 'yedek' : [seat?.model ?? state.models[id], seat?.effort ?? state.efforts[id]].filter(Boolean).join(' ') };
   });
   if (ids.length === PROVIDERS.length && chosen.every((c) => !c.text)) return [{ text: 'model auto · efor auto', dim: true }];
   return chosen.flatMap(({ id, text }, i): Line => [{ text: `${i ? '  ' : ''}${id}`, tone: id }, { text: ` ${text || 'auto'}`, dim: true }]);

@@ -7,12 +7,12 @@ export const PLAN_JSON = jsonSchema(PlanSchema);
 export const VERDICT_JSON = jsonSchema(VerdictSchema);
 
 /** Şefe görünen uygulayıcı. Konseyde ad yerine harf verilir: kendi önerisini kayırmasın. */
-export interface Worker { label: string; provider: ProviderId; proposed: boolean }
+export interface Worker { label: string; provider: ProviderId; proposed: boolean; /** kotası bu hızla yetmez */ tight?: boolean }
 
 export const proposalInstruction = (request: string): string => [
-  'Bu bir konsey görevidir. Başka modeller aynı isteğe senden bağımsız öneri yazıyor; şef en iyi fikirleri tek planda birleştirecek. İşi şimdi yapma, planla.',
+  'Bu bir konsey görevidir. Başka modeller aynı isteğe senden bağımsız öneri yazıyor; şef en güçlü planı seçecek. İşi şimdi yapma, planla.',
   'Önce ilgili dosyaları incele. Bir varsayımı kısa bir komutla sınayabiliyorsan sına; buradaki değişiklikler atılır.',
-  'Şu başlıklarla, kısa yaz:',
+  'Şu başlıklarla, toplam en çok 400 kelimeyle yaz (istek soruysa sınır yok):',
   '## Bulgular: doğruladığın bilgiler "yol:satır" ile. İstek soruysa asıl yanıt budur, eksiksiz yaz.',
   '## Yaklaşım: seçtiğin çözüm, neden en iyisi olduğu ve ciddi olarak düşünüp elediğin yol.',
   '## Adımlar: dosyalar, sıra ve paralel yapılabilecek parçalar.',
@@ -45,10 +45,15 @@ export function planPrompt(input: {
     history: input.history, slices: input.slices, results: input.proposals,
     instruction: [
       input.proposals.length
-        ? 'Bu işin şefisin. "Öneri" blokları aynı isteğe birbirinden bağımsız yazılmış planlardır. En iyi fikirleri tek planda birleştir; çoğunluğa değil kanıta göre karar ver, ayrıştıkları kritik noktayı koda bakarak çöz. İşi şimdi yapma.'
+        ? [
+          'Bu işin şefisin. "Öneri" blokları aynı isteğe birbirinden bağımsız yazılmış planlardır. İşi şimdi yapma.',
+          'Önerileri harmanlama, SEÇ: kanıtı en sağlam ve en yalın olanı omurga al. Ötekinden yalnız omurgadaki bir hatayı veya atlanmış durumu gösteren maddeyi, kanıtını koda bakarak doğruladıktan sonra ekle.',
+          'Sonucu değiştiren her ayrılığı decisions\'a "Ayrılık: konu" başlığıyla yaz; gerekçede iki görüşü ve seçimini söyle. Kod ayrılığı çözmüyorsa ve bu bir kullanıcı tercihiyse kendin seçme, iki seçeneğiyle questions\'a yaz.',
+        ].join('\n')
         : 'Bu işin şefisin. Projeyi planlamaya yetecek kadar incele ve işi bir plana dök. İşi şimdi yapma.',
       planRules(input.chief),
-      `Uygulayıcılar: ${input.workers.map((w) => w.label).join(', ')}. Hepsi dosya yazabilir, komut çalıştırabilir ve aynı anda, birbirinden yalıtılmış kopyalarda çalışır.`,
+      `Uygulayıcılar: ${input.workers.map((w) => `${w.label}${w.tight ? ' (kotası dar)' : ''}`).join(', ')}. ${input.workers.some((w) => w.tight) && !input.workers.every((w) => w.tight)
+        ? 'Kotası dar olana yalnız küçük iş ver, hacimli işi ötekilere bırak. ' : ''}Hepsi dosya yazabilir, komut çalıştırabilir ve aynı anda, birbirinden yalıtılmış kopyalarda çalışır.`,
       onlyJson(PLAN_JSON),
       `İstek:\n${input.request}`,
     ].join('\n\n'),
@@ -61,10 +66,10 @@ export const revisePrompt = (note: string): string => [
 ].join('\n\n');
 
 /** fresh: ajan bu işte daha önce öneri yazmadı, plan veya görev yapmadı. */
-export function workPrompt(input: { task: Task; plan: Plan; fresh: boolean; history: string; results: readonly Result[]; conflicts: readonly string[] }): string {
+export function workPrompt(input: { task: Task; plan: Plan; fresh: boolean; /** önceki ajanın yarım bıraktığı diff */ left?: string; history: string; results: readonly Result[]; conflicts: readonly string[] }): string {
   const { task, plan } = input;
   return requestPrompt({
-    history: input.history, results: input.results,
+    history: input.history, results: [...input.results, ...(input.left ? [{ label: 'yarım kalan çalışma', text: input.left }] : [])],
     instruction: [
       input.fresh ? '' : 'Plan onaylandı. Önceki önerinde plandan ayrılan ne varsa bırak; yalnız aşağıdaki görevi yap.',
       `Genel hedef: ${plan.goal}`,
@@ -75,21 +80,31 @@ export function workPrompt(input: { task: Task; plan: Plan; fresh: boolean; hist
       task.acceptance.length ? `Bitti sayılması için:\n- ${task.acceptance.join('\n- ')}` : '',
       input.conflicts.length ? `Önceki görevler birleştirilirken şu dosyalarda çakışma işareti kaldı, önce onları çöz: ${input.conflicts.join(', ')}` : '',
       plan.tasks.length > 1 ? 'Diğer görevler başka ajanlarda, aynı anda sürüyor; onların dosyalarına dokunma. Eksik kalan parçaları şef birleştirirken tamamlayacak.' : '',
+      input.left ? 'Bu göreve başlayan ajan sürdüremedi. "yarım kalan çalışma" onun diff\'idir ve klasöründe YOKTUR; doğru bulduğun kısmını kullan, gerisini bırak.' : '',
       'İşi bitir ve değiştirdiğin kısmı deneyen en kısa komutu çalıştır. Sonunda 2-5 satırla yaz: ne yaptın, hangi komutla denedin, ne açık kaldı.',
     ].filter(Boolean).join('\n\n'),
   });
 }
 
-export function finalPrompt(input: { plan: Plan; results: readonly Result[]; conflicts: readonly string[] }): string {
-  if (!input.plan.tasks.length) return 'Dosya değişikliği gerekmedi. Topladığın bilgiyle kullanıcının isteğini şimdi tam olarak yanıtla. Önerilerden ve bu süreçten söz etme.';
+export function finalPrompt(input: {
+  plan: Plan; results: readonly Result[]; conflicts: readonly string[];
+  /** Planı yapan oturum değilse: isteği ve konuşmayı da görmeli. */ unaware?: { request: string; history: string };
+}): string {
+  const { plan, unaware } = input;
+  const context = unaware ? [`Kullanıcının isteği:\n${unaware.request}`, `Plan: ${plan.goal}`, plan.findings.length ? `Bulgular:\n- ${plan.findings.join('\n- ')}` : ''].filter(Boolean).join('\n\n') : '';
+  const history = unaware?.history ?? '';
+  if (!plan.tasks.length) {
+    return requestPrompt({ history, instruction: [context, 'Dosya değişikliği gerekmedi. Topladığın bilgiyle kullanıcının isteğini şimdi tam olarak yanıtla. Önerilerden ve bu süreçten söz etme.'].filter(Boolean).join('\n\n') });
+  }
   return requestPrompt({
-    results: input.results,
+    history, results: input.results,
     instruction: [
+      context,
       'Görevler bitti. Bütün ajanların değişiklikleri çalışma klasörüne birleştirildi; sonuç raporları yukarıda.',
       input.conflicts.length ? `1. Şu dosyalarda çakışma işareti var, iki tarafın amacını koruyarak çöz: ${input.conflicts.join(', ')}` : '1. Parçaların birbirine uyduğundan emin ol; eksik bağlantıyı tamamla.',
       '2. Projenin kendi derleme veya test komutunu BİR KEZ çalıştır. Hata varsa düzelt ve yalnız düzelttiğin kısmı yeniden dene. Çalıştırılabilir bir şey yoksa atla.',
       '3. Kullanıcıya kısa ve tutarlı tek bir yanıt yaz: ne değişti, neyle denendi, ne açık kaldı. Harflerden ve iç süreçten söz etme. Diff kullanıcının onayına kendiliğinden sunulacak.',
-    ].join('\n'),
+    ].filter(Boolean).join('\n'),
   });
 }
 

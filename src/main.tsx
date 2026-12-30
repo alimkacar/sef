@@ -144,6 +144,7 @@ async function main(): Promise<number> {
   // createController providers'ı da dispose eder.
   const controller = createController({
     providers: createProviders(accessFor(workspace.root)), workspace, skills: listSkills(workspace.root),
+    quotaPath: join(homedir(), '.local', 'state', 'sef', 'quotas.json'),
     // Tek seferlik çalıştırma konuşmayı okumaz ve değiştirmez.
     ...(values.print === undefined ? { historyDir: join(homedir(), '.local', 'state', 'sef', 'sessions') } : {}),
   });
