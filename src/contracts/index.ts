@@ -100,6 +100,8 @@ export interface Provider {
   release?(keep: readonly string[]): void;
   /** Seçilebilen modeller; model çağrısı yapmaz. */
   models?(): Promise<readonly ModelInfo[]>;
+  /** Proje kökünden kendiliğinden yüklediği yönerge dosyaları (AGENTS.md gibi); kalanını sef verir. */
+  rules?(): readonly string[];
   /** Son bilinen kota; model çağrısı yapmaz. */
   quota(): Promise<Quota | null>;
   /** Başlattığı bütün alt süreçleri kapatır; idempotent. */
@@ -139,7 +141,10 @@ export interface Workspace {
   /** Masadaki değişiklikleri sürüm yapar. files: değişenler; left: alınmayanlar (gizli, büyük, sembolik bağ). */
   save(desk: string, title: string): Promise<{ version: string; files: string[]; left: string[] }>;
   review(base: string, version: string): Promise<Review>;
-  apply(review: Review, approvedDiffHash: string): Promise<ApplyResult>;
+  /** at: uygulamanın kimliği (çalışmanın başlangıç zamanı); geri alma hangi turun geri alındığını bununla bildirir. */
+  apply(review: Review, approvedDiffHash: string, at?: number): Promise<ApplyResult>;
+  /** Son uygulanan değişikliği geri alır; sonradan değişen dosya varsa hiçbir şey yazmaz. Geri alınacak yoksa undefined. */
+  undo(): Promise<(ApplyResult & { at: number }) | undefined>;
   dispose(): Promise<void>;
 }
 
@@ -163,7 +168,7 @@ export interface Turn {
 }
 /** Özetin başına kodun yazdığı uyarı listelerinin başlıkları; arayüz bunları ayrı renkte gösterir ve sayar. */
 export const ALERTS = { failed: 'Tamamlanamayan görevler:', open: 'Bağımsız denetimin bulguları:' } as const;
-export type Decision = 'pending' | 'applied' | 'rejected' | 'failed' | 'revised';
+export type Decision = 'pending' | 'applied' | 'rejected' | 'failed' | 'revised' | 'undone';
 export interface Skill { name: string; description: string; dir: string; text: string }
 /** proposing: konsey üyeleri öneri yazıyor; approval: plan kullanıcının onayını bekliyor. */
 export type Phase = 'idle' | 'proposing' | 'planning' | 'approval' | 'running' | 'merging' | 'review' | 'applying';

@@ -76,6 +76,8 @@ export class AgyProvider implements Provider {
     return { available: false, authMode: 'unknown', reason };
   }
 
+  rules = (): readonly string[] => ['AGENTS.md', 'GEMINI.md'];
+
   /** Liste her düzeyi ayrı model sayar ("ad-high"); düzey --effort ile verildiğinden tek ada indirilir. */
   async models(): Promise<readonly ModelInfo[]> {
     await this.probe();

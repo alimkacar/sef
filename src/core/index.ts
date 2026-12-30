@@ -8,9 +8,10 @@ import { call, type Outcome } from './call.js';
 import { HELP, parseCommand, type Command } from './commands.js';
 import { chiefKey, createHistory, liveTurn, unseen, type Conversation, type Session, type SessionKey } from './history.js';
 import { createMetrics, type Metric } from './metrics.js';
-import { changedNote, correctionPrompt, historyBlock, parseObject, repairInstruction, requestPrompt, SYSTEM } from './prompts.js';
+import { block, changedNote, correctionPrompt, historyBlock, parseObject, repairInstruction, requestPrompt, SYSTEM } from './prompts.js';
 import { linkTo, type Ask, type Chief, type Link, type Profile, type Run, type Result, type RunCommand, type Talk } from './run.js';
 import { createStore } from './store.js';
+import { missingRules } from '../workspace/rules.js';
 import { CHIEF_DESK, createTeam, type Kit } from './team.js';
 
 /** Şef olabilenler. */
@@ -108,8 +109,8 @@ export function createController(options: {
     sentRefs: [], tasks: [], summary: '', quotas: {}, health: {},
   });
   let abort: AbortController | undefined;
-  /** Onay bekleyen sonuç. */
-  let offered: { result: Result; review: Review } | undefined;
+  /** Onay bekleyen sonuç; at: incelemenin açıldığı an. */
+  let offered: { result: Result; review: Review; at: number } | undefined;
   let running: Promise<void> = Promise.resolve();
   let applying: Promise<void> = Promise.resolve();
   let closing: Promise<void> | undefined;
@@ -258,11 +259,14 @@ export function createController(options: {
     const taskNow = () => store.current().tasks.find((t) => t.id === request.taskId);
     // Bir görev birden çok çağrı yapabilir (dosya isteme, ek bağlam, onarım): kullanım toplanır.
     const earlier = taskNow()?.usage;
+    // Yeni oturum projenin yönergelerini bir kez, ilk mesajında alır: sistem istemi ve önbellek değişmez.
+    const rules = request.sessionId ? [] : await missingRules(request.desk, provider.rules?.() ?? []);
+    const prompt = [...rules.map((r) => block('KURAL', r.name, r.text)), request.prompt].join('\n\n');
     let firstTokenMs: number | null = null;
     let tools = 0;
     let tokens: Usage | undefined;
     const outcome = await call(
-      provider, { ...request, timeoutMs: TIMEOUT_MS }, run.signal,
+      provider, { ...request, prompt, timeoutMs: TIMEOUT_MS }, run.signal,
       (event) => {
         if (event.type === 'delta') {
           firstTokenMs ??= Date.now() - start;
@@ -482,7 +486,7 @@ export function createController(options: {
     if (result.version === result.base) return;
     const found = await abortable(workspace.review(result.base, result.version), run.signal);
     if (!found.files.length) return;
-    offered = { result, review: { ...found, conflicts: unresolved.map((path) => ({ path, reason: 'birleştirme çakışması çözülemedi' })) } };
+    offered = { result, at: Date.now(), review: { ...found, conflicts: unresolved.map((path) => ({ path, reason: 'birleştirme çakışması çözülemedi' })) } };
     store.set({ review: offered.review, phase: 'review', decision: 'pending' }, true);
   }
 
@@ -632,10 +636,41 @@ export function createController(options: {
   }
 
   /** Önerinin sonucu geçmişe yazılır ve sonraki istekte ajana bildirilir. */
-  function decide(decision: Decision): void {
+  function decide(decision: Exclude<Decision, 'pending'>): void {
+    const { runStartedAt, activeMode = null } = store.current();
+    if (offered && runStartedAt !== undefined) {
+      const { result, review: { files }, at } = offered;
+      const total = (key: 'added' | 'removed') => files.reduce((n, f) => n + f[key], 0);
+      metrics.record({
+        run: runStartedAt, mode: activeMode, decision, provider: result.provider,
+        files: files.length, added: total('added'), removed: total('removed'), waitedMs: at - runStartedAt,
+      });
+    }
     offered = undefined;
     store.set({ phase: 'idle', review: undefined, decision }, true);
     persist();
+  }
+  /** Son uygulanan değişiklik geri alınır; hangi turda uygulandıysa geçmişte de öyle görünür. */
+  async function undo(): Promise<void> {
+    store.set({ phase: 'applying', message: undefined }, true);
+    try {
+      const result = await workspace.undo();
+      if (!result) return info('Geri alınacak değişiklik yok');
+      if (!result.ok) return fail(`Geri alınamadı: ${result.reason}`);
+      const { history: turns, runStartedAt, decision } = store.current();
+      const turn = turns.find((t) => t.at === result.at);
+      store.set({
+        history: turns.map((t) => (t === turn ? { ...t, decision: 'undone' as const } : t)),
+        decision: runStartedAt === result.at ? 'undone' : decision,
+      });
+      metrics.record({ run: result.at, mode: turn?.mode ?? store.current().activeMode ?? null, decision: 'undone', files: result.files.length });
+      info(`Geri alındı: ${result.files.join(', ')}`);
+    } catch (error) {
+      fail(`Geri alınamadı: ${errorText(error)}`);
+    } finally {
+      store.set({ phase: 'idle' }, true);
+      persist();
+    }
   }
   function discard(): void {
     if (store.current().phase !== 'review') return;
@@ -754,6 +789,10 @@ export function createController(options: {
         case 'effort': return setEffort(command);
         case 'seat': return setSeat(command);
         case 'approve': return team.answer(null) ? undefined : fail('Onay bekleyen plan yok');
+        case 'undo':
+          if (busy) return fail('Çalışma sürüyor; bitmesini bekleyin veya iptal edin');
+          applying = undo();
+          return;
         case 'proceed': return team.proceed() ? undefined : fail('Beklenen öneri yok veya henüz hiçbir öneri hazır değil');
         case 'model': return setModel(command);
         case 'new':
@@ -794,9 +833,9 @@ export function createController(options: {
       if (diffHash !== review.diffHash) return fail('Onay güncel diff ile eşleşmiyor');
       store.set({ phase: 'applying', message: undefined }, true);
       applying = (async () => {
-        let decision: Decision = 'failed';
+        let decision: 'applied' | 'failed' = 'failed';
         try {
-          const result = await workspace.apply(review, diffHash);
+          const result = await workspace.apply(review, diffHash, store.current().runStartedAt);
           if (result.ok) decision = 'applied';
           if (result.ok) info(`Uygulandı: ${result.files.join(', ')}`);
           else fail(`Uygulanamadı: ${result.reason}${result.rolledBack ? ' (geri alındı)' : ''}`);

@@ -74,6 +74,40 @@ describe('tek ajan', () => {
     await idle(kit);
     expect(kit.file('a.ts')).toBe('const a = 9;\n');
   });
+  it('/geri uygulananı sırayla geri alır; sonradan elle değişen dosyayı ezmez; kararlar ölçüme yazılır', async () => {
+    const kit = setup((p) => { p.claude.script = writes({ 'a.ts': 'bir\n', 'yeni.ts': 'y\n' }); });
+    const apply = async (text: string) => {
+      kit.controller.submit(text);
+      kit.controller.approve((await settled(kit.controller)).review!.diffHash);
+      await idle(kit);
+    };
+    const undo = async () => { kit.controller.submit('/geri'); await idle(kit); return kit.controller.getSnapshot(); };
+    await apply('ilk');
+    kit.providers.claude.script = writes({ 'a.ts': 'iki\n' });
+    await apply('ikinci');
+    writeFileSync(join(kit.root, 'a.ts'), 'elle\n');
+    expect((await undo()).message?.text).toContain('Uygulandıktan sonra değişti: a.ts');
+    expect(kit.file('a.ts')).toBe('elle\n');
+    writeFileSync(join(kit.root, 'a.ts'), 'iki\n');
+    expect((await undo()).decision).toBe('undone');
+    expect(kit.file('a.ts')).toBe('bir\n');
+    expect((await undo()).history[0]!.decision).toBe('undone');
+    expect([kit.file('a.ts'), existsSync(join(kit.root, 'yeni.ts'))]).toEqual(['const a = 1;\n', false]);
+    expect((await undo()).message?.text).toBe('Geri alınacak değişiklik yok');
+    await kit.controller.dispose();
+    const decisions = readFileSync(kit.metricsPath, 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((m) => m.decision);
+    expect(decisions.map((m) => m.decision)).toEqual(['applied', 'applied', 'undone', 'undone']);
+    expect(decisions[0]).toMatchObject({ provider: 'claude', files: 2, mode: 'direct', waitedMs: expect.any(Number) });
+  });
+  it("CLI'ın yüklemediği proje yönergesi yeni oturumda bir kez verilir", async () => {
+    const kit = setup((p) => { p.claude.script = reply('tamam', 's1'); p.codex.script = reply('tamam', 's2'); });
+    Object.assign(kit.providers.codex, { rules: () => ['AGENTS.md'] });
+    writeFileSync(join(kit.root, 'AGENTS.md'), 'KURAL BİR\n');
+    writeFileSync(join(kit.root, 'CLAUDE.md'), '@AGENTS.md\n');
+    for (const text of ['bir', 'iki', '/codex üç']) { kit.controller.submit(text); await settled(kit.controller); }
+    expect(kit.providers.claude.calls.map((c) => c.prompt.split('KURAL BİR').length - 1)).toEqual([1, 0]);
+    expect(kit.providers.codex.calls[0]!.prompt).not.toContain('KURAL');
+  });
   it('@dosya istekten önce gelir; okunamayan çağrı yapmadan hata verir', async () => {
     const { providers, controller } = setup();
     controller.submit('açıkla @a.ts');

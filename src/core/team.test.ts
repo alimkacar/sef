@@ -44,7 +44,9 @@ it('/orch: görevler ayrı masalarda paralel yapılır, şef birleştirir, tek d
   both.forEach((g) => g.open());
   const state = await settled(kit.controller);
   expect(kit.ids().sort()).toEqual(['chief', 'final', 'g1', 'g2']);
-  expect(new Set(kit.calls.map((c) => c.desk)).size).toBe(3); // iki ajan ve şef
+  // Şef kendi parçasını planladığı oturumda ve masada yapar; öteki ajan kendi masasındadır.
+  expect(new Set(kit.calls.map((c) => c.desk)).size).toBe(2);
+  expect(kit.calls.find((c) => c.taskId === 'g1')!.sessionId).toBe('sef');
   expect(kit.calls.find((c) => c.taskId === 'final')!.sessionId).toBe('sef');
   expect(state).toMatchObject({ summary: 'birleşti', phase: 'review' });
   expect(state.review!.files.map((f) => f.path)).toEqual(['g1.ts', 'g2.ts']);
@@ -75,7 +77,7 @@ it('bağımlı görev öncekinin dosyalarını görür; aynı ajanın sıradaki 
   expect(state.review!.files.map((f) => f.path)).toEqual(['g1.ts', 'g2.ts', 'g3.ts']);
   const [, g1, g2, g3] = kit.calls;
   expect(g2!.prompt).toContain('g1 raporu');
-  expect(g3).toMatchObject({ sessionId: 'c1', desk: g1!.desk });
+  expect(g3).toMatchObject({ sessionId: 'c1', desk: g1!.desk, prompt: expect.stringMatching(/klasörde değişen dosyalar.*: g2\.ts/) });
 });
 
 it('çakışan değişiklikleri şef çözer; işaret kalırsa uygulanamaz', async () => {
@@ -150,6 +152,7 @@ it('iki öneri hazırken çok geciken üye beklenmez; ajanın kendi kopyasına v
   await approval(kit);
   expect(kit.controller.getSnapshot().tasks[0]!.status).toBe('cancelled');
   expect(kit.controller.getSnapshot().message?.text).toContain('önerisi olmadan');
+  expect(kit.calls.find((c) => c.taskId === 'chief')!.prompt).toContain('Uygulayıcılar: A, B, C'); // geç kalan yine iş yapabilir
   kit.controller.answerPlan('');
   expect((await settled(kit.controller)).summary).toBe('[g1.ts](g1.ts#L1) ve a.ts');
 });

@@ -24,6 +24,8 @@ const VENVS = ['.venv', 'venv'];
 const JUNK = ['node_modules', ...VENVS, ...CACHES];
 /** Kopyalar çoğunlukla bundan önce biter; bitmezse ajan başlar, kalanı arkadan gelir. */
 const CLONE_WAIT_MS = 3_000;
+export const APPLIED = 'refs/sef/uygulanan';
+const MAX_UNDO = 20;
 
 export const stateDir = (): string => join(homedir(), '.local', 'state', 'sef');
 /** Projenin masaları ve deposu; sandbox yalnız bu klasörü okunur tutar. */
@@ -110,6 +112,15 @@ export function createDesks(root: string, state?: string, options: { /** Test i�
     return { path: join(slot, name), env: { GIT_DIR: join(repo, 'worktrees', name), GIT_WORK_TREE: join(slot, name) } };
   };
   const paths = (list: readonly string[]): string => list.map((p) => `${p}\0`).join('');
+  async function applied(): Promise<number[]> {
+    const { repo } = await open();
+    const refs = await git({ GIT_DIR: repo }, ['for-each-ref', '--format=%(refname)', APPLIED]);
+    return [...new Set([...refs.matchAll(/\/(\d+)\/sonra$/gm)].map((m) => Number(m[1])))].sort((a, b) => a - b);
+  }
+  async function forget(at: number): Promise<void> {
+    const { repo } = await open();
+    for (const end of ['sonra', 'once']) await git({ GIT_DIR: repo }, ['update-ref', '-d', `${APPLIED}/${at}/${end}`]);
+  }
 
   return {
     /**
@@ -247,6 +258,17 @@ export function createDesks(root: string, state?: string, options: { /** Test i�
         })),
       };
     },
+    /** Uygulanan sürüm çifti geri alma için saklanır (depo temizliği silmesin diye ref ile), en çok MAX_UNDO. */
+    async remember(at: number, base: string, version: string): Promise<void> {
+      const { repo } = await open();
+      const env = { GIT_DIR: repo };
+      await git(env, ['update-ref', `${APPLIED}/${at}/once`, base]);
+      await git(env, ['update-ref', `${APPLIED}/${at}/sonra`, version]);
+      for (const old of (await applied()).slice(0, -MAX_UNDO)) await forget(old);
+    },
+    /** Uygulananlar, eskiden yeniye. */
+    applied: () => applied(),
+    forget: (at: number) => forget(at),
     async blob(id: string): Promise<Buffer> {
       const { repo } = await open();
       const { stdout } = await exec('git', ['cat-file', 'blob', id], { env: { ...process.env, GIT_DIR: repo }, encoding: 'buffer', maxBuffer: MAX_FILE * 2 });

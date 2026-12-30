@@ -45,7 +45,7 @@ export function usageText(usages: readonly (Usage | undefined)[]): string {
 export const DECISIONS: Record<Decision, { text: string; tone: Tone }> = {
   pending: { text: 'Öneriye karar verilmedi', tone: 'warn' }, applied: { text: '✓ Değişiklik uygulandı', tone: 'ok' },
   rejected: { text: '⊘ Değişiklik reddedildi', tone: 'warn' }, failed: { text: '✗ Değişiklik uygulanamadı', tone: 'error' },
-  revised: { text: '↻ Düzeltme istendi', tone: 'warn' },
+  revised: { text: '↻ Düzeltme istendi', tone: 'warn' }, undone: { text: '↩ Uygulanan değişiklik geri alındı', tone: 'warn' },
 };
 
 const PHASES: Record<Phase, string> = {

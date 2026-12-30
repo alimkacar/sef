@@ -109,6 +109,10 @@ export class ClaudeProvider implements Provider {
     return runStream(CLI, req, signal, (sink) => this.start(req, sink));
   }
 
+  rules(): readonly string[] {
+    return trusted(this.options.access?.root) ? ['CLAUDE.md'] : [];
+  }
+
   /** CLI model listesi vermez: takma adlar güncel sürüme gider, tam ad (claude-...) da yazılabilir. */
   async models(): Promise<readonly ModelInfo[]> {
     return [{ id: 'opus' }, { id: 'sonnet' }, { id: 'haiku' }, { id: 'fable', note: 'ücretli kullanım kredisi isteyebilir' }];

@@ -6,7 +6,7 @@ import type { z } from 'zod';
 import type { Outcome } from './call.js';
 import { validatePlan } from './plan.js';
 import { chiefKey, type SessionKey } from './history.js';
-import { requestPrompt, type Result } from './prompts.js';
+import { changedNote, requestPrompt, type Result } from './prompts.js';
 import { linkTo, type Ask, type Link, type Profile, type Run, type Result as Offer, type RunCommand, type Talk } from './run.js';
 import { runDag } from './scheduler.js';
 import type { createStore } from './store.js';
@@ -47,8 +47,8 @@ export interface Kit {
   openReview(run: Run, result: Offer, unresolved?: readonly string[]): Promise<void>;
 }
 
-/** Konsey üyesi. */
-interface Seat { label: string; provider: ProviderId; profile: Profile; text?: string }
+/** Konsey üyesi. late: yalnız süresi doldu; önerisi yoktur ama iş yapabilir. */
+interface Seat { label: string; provider: ProviderId; profile: Profile; text?: string; late?: boolean }
 /** Bir ajanın iş yaptığı masa. key: konuşma boyunca süren oturum; yoksa (paralel ikinci iş) session yalnız bu işe aittir. */
 interface Lane { desk: string; key?: SessionKey; session: Link; version?: string; used: boolean; busy: boolean }
 
@@ -95,6 +95,7 @@ export function createTeam(kit: Kit) {
         kit.finishTask(label, outcome);
       }
       if (outcome.type === 'done' && outcome.text.trim()) seats[i]!.text = outcome.text;
+      else if (outcome.type === 'cancelled' && !run.signal.aborted) seats[i]!.late = true;
       if (seats.filter((s) => s.text).length === 2) late ??= setTimeout(() => stop.abort(), Math.max(kit.graceMs, Date.now() - started));
     })).finally(() => {
       clearTimeout(late);
@@ -146,9 +147,9 @@ export function createTeam(kit: Kit) {
     const providerOf = (task: Task) => workers.find((w) => w.label === task.worker)!.provider;
     addTasks(plan.tasks.map((t) => kit.view(t.id, providerOf(t), t.title, t.dependsOn)));
 
-    // Tek iş şefe düştüyse kendi oturumunda yapar: projeyi planlarken okudu, ikinci kez okumaz.
+    // Şef kendine düşen işi planladığı oturumda yapar: projeyi okudu, ikinci kez okumaz ve birleştirirken kendi parçasını bilir.
     const { chief } = run;
-    const own = run.kind === 'orch' && plan.tasks.length === 1 && providerOf(plan.tasks[0]!) === chief.id && (run.models[chief.id] ?? chief.model) === chief.model;
+    const own = run.kind === 'orch' && (run.models[chief.id] ?? chief.model) === chief.model;
     if (own) lanes.set(chief.id, [{ desk: CHIEF_DESK, key: chiefKey(chief.id), session: {}, used: true, busy: false }]);
 
     const take = (provider: ProviderId): Lane => {
@@ -167,17 +168,19 @@ export function createTeam(kit: Kit) {
     const runTask = async (task: Task): Promise<boolean> => {
       const provider = providerOf(task);
       const lane = take(provider);
-      const profile = kit.profile(own ? { ...run, models: { ...run.models, [provider]: chief.model } } : run, provider, task.effort);
+      const profile = kit.profile(own && provider === chief.id ? { ...run, models: { ...run.models, [provider]: chief.model } } : run, provider, task.effort);
       try {
         const desk = await workspace.openDesk(lane.desk, lane.version ?? base);
         const needed = task.dependsOn.map((id) => ({ id, ...results.get(id)! }));
         const conflicts = await workspace.merge(lane.desk, needed.map((r) => r.version));
+        // Masanın gerçek başlangıcı: ajan, bildiği dosyalardan hangisini başkasının değiştirdiğini öğrenir.
+        const start = needed.length ? (await workspace.save(lane.desk, 'önceki görevler')).version : lane.version ?? base;
         const work = (link: Link, history: string) => kit.answer(run, task.id, provider, {
           profile, desk, link,
           prompt: workPrompt({ task, plan, history, fresh: !lane.used || !link.sessionId, conflicts, results: needed.map((r) => ({ label: r.id, text: r.text })) }),
         });
-        const outcome = lane.key ? await kit.converse(run, { key: lane.key, provider, taskId: task.id, model: profile.model, base: lane.version ?? base }, work)
-          : await work(lane.session, '');
+        const outcome = lane.key ? await kit.converse(run, { key: lane.key, provider, taskId: task.id, model: profile.model, base: start }, work)
+          : await work(lane.session, lane.version ? changedNote(await workspace.changed(lane.version, start)) : '');
         if (outcome.type !== 'done') return false;
         lane.session = linkTo(outcome);
         lane.used = true;
@@ -288,8 +291,8 @@ export function createTeam(kit: Kit) {
 
       const proposed = seats.filter((s) => s.text);
       const workers: Worker[] = council ? [
-        ...proposed.map((s) => ({ label: s.label, provider: s.provider, proposed: true })),
-        // Konseye alınmayan ajanlar da iş yapabilir; önerisi başarısız olan yapamaz.
+        ...seats.filter((s) => s.text || s.late).map((s) => ({ label: s.label, provider: s.provider, proposed: Boolean(s.text) })),
+        // Konseye alınmayan ajanlar da iş yapabilir; önerisi hatayla düşen yapamaz.
         ...able.filter((id) => !seats.some((s) => s.provider === id)).map((provider, i) => ({ label: LABELS[seats.length + i]!, provider, proposed: false })),
       ] : able.map((provider) => ({ label: provider, provider, proposed: false }));
       const plan = await decide(run, base, workers, (history) => planPrompt({

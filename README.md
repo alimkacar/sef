@@ -16,6 +16,8 @@ Her ajan projenin kendine ait bir kopyasında (masa) tam yetkiyle çalışır: d
 
 Ajanlar ve şef konuşma boyunca aynı oturumda sürer: ikinci `/orch` veya `/konsey` projeyi baştan okumaz, yalnız arada değişen dosyaları öğrenir. Konu tamamen değişince `/new` de.
 
+Projenin `AGENTS.md`, `CLAUDE.md` ve `GEMINI.md` kurallarını bütün ajanlar görür: her CLI kendi dosyasını yükler, kalanını sef oturumun başında bir kez verir.
+
 | Ne zaman | Yaz | Ne olur |
 |---|---|---|
 | Soru, küçük ve orta iş | `metin` | Seçili ajan yapar, aynı oturumda sürer |
@@ -50,6 +52,7 @@ Yalnız dört yerde kontrol vardır:
 | `/effort xhigh`, `/effort codex max`, `/effort şef high` | Düşünme düzeyi: low, medium, high, xhigh, max (agy'de en çok xhigh); `auto` CLI'ın ayarı |
 | `/konsey codex gpt-6.3-astra xhigh` | Üyenin öneri modeli ve eforu; `kapalı`/`açık` üyeyi çıkarır, geri alır |
 | `/skills`, `/<skill> metin` | Skill'leri listeler, seçili hedefte çalıştırır |
+| `/geri` | Son uygulanan değişikliği geri alır; yinelersen bir öncekini. Sonradan elle değiştirdiğin dosya varsa hiçbir şeye dokunmaz |
 | `/history`, `/history 2` | Eski konuşmaları listeler, açar |
 | `/new` `/help` `/quit` | Yeni konuşma, yardım, çıkış |
 
@@ -70,4 +73,4 @@ Konuşma aynı klasörde kaldığı yerden sürer. Hedef değişince yeni ajan �
 - Okunan dosyaların içeriği ilgili sağlayıcıya gider. Ne yapıldığı `Tab`, `1` ile görünür.
 - API anahtarıyla ücretli kullanıma geçilmez.
 
-Masalar `~/.local/state/sef/work/`, konuşmalar `~/.local/state/sef/sessions/` altındadır; silmek için klasörü sil. Ölçümler `runs.jsonl` dosyasına yazılır (istem, kod ve yanıt içermez). Mimari: `docs/SPEC.md`.
+Masalar `~/.local/state/sef/work/`, konuşmalar `~/.local/state/sef/sessions/` altındadır; silmek için klasörü sil. Ölçümler ve `y`/`n`/`d`/`/geri` kararların `runs.jsonl` dosyasına yazılır (istem, kod ve yanıt içermez). Mimari: `docs/SPEC.md`.

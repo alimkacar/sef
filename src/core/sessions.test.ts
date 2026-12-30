@@ -157,7 +157,7 @@ describe('model', () => {
     const models = (id: string) => kit.providers.claude.calls.filter((c) => c.taskId === id).map((c) => c.model);
     expect(models('chief')).toEqual(['opus', 'sonnet', 'opus']);
     expect(models('final')).toEqual(['opus', 'sonnet', 'opus']);
-    expect(models('g0')).toEqual([undefined, 'sonnet', 'sonnet']);
+    expect(models('g0')).toEqual(['opus', 'sonnet', 'sonnet']); // şef kendine düşen işi kendi oturumunda yapar
     expect(kit.providers.codex.calls.every((c) => c.model === 'gpt-a')).toBe(true);
     expect(kit.controller.getSnapshot().chief).toBe('claude opus');
   });

@@ -3,7 +3,7 @@ import { EFFORTS, PROVIDERS, type Effort, type Mode, type ModelSlot, type Provid
 export type RunKind = Mode;
 export type Command =
   /** approve: bekleyen konsey planını onayla; proceed: geç kalan üyeyi beklemeden planla. */
-  | { type: 'empty' | 'help' | 'new' | 'quit' | 'skills' | 'approve' | 'proceed' }
+  | { type: 'empty' | 'help' | 'new' | 'quit' | 'skills' | 'approve' | 'proceed' | 'undo' }
   | { type: 'history'; index?: number }
   | { type: 'set'; mode: Mode; target?: ProviderId }
   | { type: 'run'; kind?: RunKind; target?: ProviderId; persist?: true; skill?: string; text: string; refs: string[] }
@@ -26,6 +26,7 @@ export const HELP = [
   '/model [claude|codex|agy|şef] ad  modeli sen seç (ör. /model opus) · /model auto  CLI ayarına dön',
   '/effort [claude|codex|agy|şef] low…max  düşünme düzeyini sen seç · /effort auto  CLI ayarına dön',
   'İncelemede  y uygula · d düzelttir (aynı ajan sürdürür) · n reddet · ←/→ dosya',
+  '/geri  son uygulanan değişikliği geri al (yinelersen bir öncekini)',
   '@yol veya @yol:10-40  dosyayı isteğe ekle',
   '/skills  skill listesi · /<skill> [metin]  seçili hedefte skill çalıştır',
   '/history  eski konuşmalar · /history 2  ikinciyi aç · /new  yeni konuşma',
@@ -43,6 +44,7 @@ export const COMMANDS: readonly { name: string; description: string }[] = [
   { name: 'direct', description: 'Tek hedefe dön' },
   { name: 'model', description: 'Model seç: /model opus, /model codex gpt-…, /model auto' },
   { name: 'effort', description: 'Düşünme düzeyi: low, medium, high, xhigh, max, auto' },
+  { name: 'geri', description: 'Son uygulanan değişikliği geri al' },
   { name: 'history', description: 'Eski konuşmalar' },
   { name: 'skills', description: 'Skill listesi' },
   { name: 'new', description: 'Yeni konuşma' },
@@ -99,6 +101,7 @@ export function parseCommand(input: string, skills: readonly { name: string }[] 
   }
   if (name === 'onay') return { type: 'approve' };
   if (name === 'devam') return { type: 'proceed' };
+  if (name === 'geri') return { type: 'undo' };
   if (name === 'konsey') {
     if (!text) return { type: 'set', mode: 'council' };
     return parseSeat(text) ?? { ...run, kind: 'council' };

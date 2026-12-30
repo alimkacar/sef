@@ -3,7 +3,7 @@ import { lstat } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { ApplyResult, Workspace } from '../contracts/index.js';
 import { createBroker, sha256 } from './broker.js';
-import { createDesks, isAbsent, type Entry } from './desks.js';
+import { APPLIED, createDesks, isAbsent, type Entry } from './desks.js';
 import { listFiles } from './list.js';
 import { normalizePath, parseRef } from './policy.js';
 import { holds, writeAll, type FileChange } from './writer.js';
@@ -16,7 +16,7 @@ export function createWorkspace(rootDir: string, state?: string, options?: Param
   const broker = createBroker(root);
   const desks = createDesks(root, state, options);
   /** Onaylanacak içerik yalnız buradan yazılır; dışarıdaki Review nesnesine güvenilmez. */
-  const records = new Map<string, Entry[]>();
+  const records = new Map<string, { entries: Entry[]; base: string; version: string }>();
   let queue: Promise<unknown> = Promise.resolve();
 
   /** Projedeki hedef; yol üzerindeki sembolik bağ izlenmez. */
@@ -30,23 +30,27 @@ export function createWorkspace(rootDir: string, state?: string, options?: Param
     return abs;
   }
 
-  async function commit(diffHash: string): Promise<ApplyResult> {
-    const entries = records.get(diffHash);
-    if (!entries) return refused('Bilinmeyen veya daha önce uygulanmış inceleme');
+  /** Ya hepsi yazılır ya hiçbiri; projedeki dosyalar entries'in eski halinde değilse hiçbiri. */
+  async function write(entries: readonly Entry[], stale: string): Promise<ApplyResult> {
     try {
       const changes = await Promise.all(entries.map(async (e): Promise<FileChange> => ({
         path: e.path, abs: await target(e.path), executable: e.newMode === '100755',
         original: isAbsent(e.oldMode) ? null : await desks.blob(e.oldBlob),
         next: isAbsent(e.newMode) ? null : await desks.blob(e.newBlob),
       })));
-      for (const c of changes) if (!(await holds(c.abs, c.original))) return refused(`Ajanlar başladıktan sonra değişti: ${c.path}. Hiçbir dosya yazılmadı`);
+      for (const c of changes) if (!(await holds(c.abs, c.original))) return refused(`${stale}: ${c.path}. Hiçbir dosya yazılmadı`);
       const result = await writeAll(changes);
       broker.invalidate(entries.map((e) => e.path));
-      if (result.ok) records.delete(diffHash);
       return result;
     } catch (e) {
       return refused(reasonOf(e));
     }
+  }
+  /** Eşzamanlı onay ve geri almalar sıraya girer. */
+  function inTurn<T>(work: () => Promise<T>): Promise<T> {
+    const result = queue.then(work);
+    queue = result.catch(() => {});
+    return result;
   }
 
   return {
@@ -75,17 +79,31 @@ export function createWorkspace(rootDir: string, state?: string, options?: Param
     async review(base, version) {
       const { entries, diff, files } = await desks.compare(base, version);
       const diffHash = sha256(JSON.stringify(entries));
-      records.set(diffHash, entries);
+      records.set(diffHash, { entries, base, version });
       return { diff, diffHash, files, conflicts: [] };
     },
-    apply(review, approvedDiffHash) {
-      if (review.conflicts.length) return Promise.resolve(refused('Çakışma içeren inceleme uygulanamaz'));
-      if (review.diffHash !== approvedDiffHash) return Promise.resolve(refused('Onay, incelenen diff ile uyuşmuyor'));
-      // Eşzamanlı onaylar sıraya girer.
-      const result = queue.then(() => commit(approvedDiffHash));
-      queue = result.catch(() => {});
-      return result;
+    async apply(review, approvedDiffHash, at = Date.now()) {
+      if (review.conflicts.length) return refused('Çakışma içeren inceleme uygulanamaz');
+      if (review.diffHash !== approvedDiffHash) return refused('Onay, incelenen diff ile uyuşmuyor');
+      return inTurn(async () => {
+        const record = records.get(approvedDiffHash);
+        if (!record) return refused('Bilinmeyen veya daha önce uygulanmış inceleme');
+        const result = await write(record.entries, 'Ajanlar başladıktan sonra değişti');
+        if (result.ok) {
+          records.delete(approvedDiffHash);
+          await desks.remember(at, record.base, record.version).catch(() => {}); // yalnız /geri bundan yararlanır
+        }
+        return result;
+      });
     },
+    undo: () => inTurn(async () => {
+      const at = (await desks.applied()).at(-1);
+      if (at === undefined) return undefined;
+      const { entries } = await desks.compare(`${APPLIED}/${at}/sonra`, `${APPLIED}/${at}/once`);
+      const result = await write(entries, 'Uygulandıktan sonra değişti');
+      if (result.ok) await desks.forget(at);
+      return { ...result, at };
+    }),
     dispose: desks.dispose,
   };
 }

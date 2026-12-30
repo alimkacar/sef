@@ -112,6 +112,8 @@ export class CodexProvider implements Provider {
     return runStream(CLI, req, signal, (sink) => this.start(req, sink));
   }
 
+  rules = (): readonly string[] => ['AGENTS.md'];
+
   async models(): Promise<readonly ModelInfo[]> {
     if (this.group.disposed) return [];
     const { data } = await (await this.ensureServer()).request('model/list', {}, 10_000);
