@@ -65,6 +65,7 @@ export function isolationArgs(servers: string[], profile: string[]): string[] {
     ...(odd.length ? [`mcp_servers={${odd.map((n) => `${JSON.stringify(n)}={enabled=false}`).join(',')}}`] : []),
     ...DISABLED_FEATURES.map((f) => `features.${f}=false`),
     'web_search="disabled"',
+    'agents.enabled=false', // features.multi_agent yetmez: Astra'nın model kaydı alt ajanları kendisi açar
     'default_permissions="sef"',
     ...profile,
     ...simple.map((n) => `mcp_servers.${n}.enabled=false`),

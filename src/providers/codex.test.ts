@@ -49,7 +49,7 @@ describe('codex', () => {
     // Yazma yalnız masada; gizli dosyalar ve kayıt siteleri dışındaki ağ kapalı.
     expect(args).toContain('default_permissions="sef"');
     const profile = args.find((a) => a.startsWith('permissions.sef.filesystem='))!;
-    expect(profile).toContain('"**/.env"="deny"');
+    expect(profile).toContain('"**/.env*"="deny"');
     expect(profile).toContain('":workspace_roots"={"."="write"');
     expect(args.find((a) => a.startsWith('permissions.sef.network='))).toContain('"registry.npmjs.org"="allow"');
     expect(args).toContain('mcp_servers.computer-use.enabled=false');

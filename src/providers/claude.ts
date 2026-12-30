@@ -41,9 +41,9 @@ const profileOf = (req: Pick<ProviderRequest, 'model' | 'effort' | 'system' | 's
 export const settingsFor = (access: Access | undefined): string => JSON.stringify({
   disableAllHooks: true,
   // Aşağıdaki iki ayar yalnız başlangıç metnini kısaltır; bu metin oturumdaki her araç adımında yeniden okunur.
-  // Commit ve PR yönergesi: ajanlar commit yapmaz. Skill listesi: ad ve ilk cümle seçmeye yeter, tamamı skill açılınca yüklenir.
+  // Commit ve PR yönergesi: ajanlar commit yapmaz. Skill listesi: ad ve ne yaptığı seçmeye yeter, tamamı skill açılınca yüklenir.
   includeGitInstructions: false,
-  skillListingMaxDescChars: 200,
+  skillListingMaxDescChars: 80,
   permissions: {
     // Bash serbesttir çünkü her komut sandbox'tadır ve dışında çalıştırma kapalıdır (allowUnsandboxedCommands).
     allow: ['Bash', 'Edit(./**)', 'Skill', ...SKILL_DIRS.map((d) => `Read(${d}/**)`), 'Read(~/.claude/plugins/**)'],

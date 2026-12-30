@@ -8,7 +8,7 @@ import { stateDir, workDir } from '../../workspace/desks.js';
  * Skill klasörlerinde kapalı kalan dosyalar. Masada ayrıca kural yoktur: projenin gizli dosyaları oraya hiç kopyalanmaz (`workspace/policy.ts`);
  * genel bir kural ise paketlerin sertifikalarını, `credentials.js` gibi kodunu ve `.env.example` yazmayı da engeller.
  */
-export const SECRET_GLOBS = ['**/.env', '**/.env.*', '**/*.pem', '**/*.key', '**/credentials*'];
+export const SECRET_GLOBS = ['**/.env*', '**/*.pem', '**/*.key', '**/credentials*'];
 /** Skill'lerin yardımcı dosyaları proje dışında durur. */
 export const SKILL_DIRS = ['~/.claude/skills', '~/.agents/skills', '~/.codex/skills'];
 /** Komutların erişebildiği tek ağ: paket kurulumu. */
