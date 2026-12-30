@@ -11,7 +11,8 @@ import { createMetrics, type Metric } from './metrics.js';
 import { block, changedNote, correctionPrompt, historyBlock, parseObject, repairInstruction, requestPrompt, SYSTEM } from './prompts.js';
 import { linkTo, type Ask, type Chief, type Link, type Profile, type Run, type Result, type RunCommand, type Talk } from './run.js';
 import { createStore } from './store.js';
-import { missingRules } from '../workspace/rules.js';
+import { missingRules, projectMap } from '../workspace/context.js';
+import { listFiles } from '../workspace/list.js';
 import { isTight, loadQuotas, nearLimit, QUOTA_LIMIT, saveQuotas, seatsFor } from './quota.js';
 import { CHIEF_DESK, createTeam, type Kit } from './team.js';
 
@@ -252,6 +253,11 @@ export function createController(options: {
   }
 
   // --- Tek sağlayıcı çağrısı ---
+  /** Yeni oturumun başı: projenin haritası ve CLI'ın yüklemediği yönergeler. İlk mesajdadır; sistem istemi ve önbellek değişmez. */
+  async function opening(provider: Provider, desk: string): Promise<string> {
+    const [rules, files] = await Promise.all([missingRules(desk, provider.rules?.() ?? []), listFiles(desk).catch(() => [])]);
+    return [files.length ? block('HARITA', 'proje dosyaları', projectMap(files)) : '', ...rules.map((r) => block('KURAL', r.name, r.text))].filter(Boolean).join('\n\n');
+  }
   async function invoke(
     run: Run, id: ProviderId, request: Request, on: { tool?: () => void; delta?: (text: string) => void } = {},
   ): Promise<Outcome> {
@@ -261,9 +267,7 @@ export function createController(options: {
     const taskNow = () => store.current().tasks.find((t) => t.id === request.taskId);
     // Bir görev birden çok çağrı yapabilir (dosya isteme, ek bağlam, onarım): kullanım toplanır.
     const earlier = taskNow()?.usage;
-    // Yeni oturum projenin yönergelerini bir kez, ilk mesajında alır: sistem istemi ve önbellek değişmez.
-    const rules = request.sessionId ? [] : await missingRules(request.desk, provider.rules?.() ?? []);
-    const prompt = [...rules.map((r) => block('KURAL', r.name, r.text)), request.prompt].join('\n\n');
+    const prompt = request.sessionId ? request.prompt : [await opening(provider, request.desk), request.prompt].filter(Boolean).join('\n\n');
     let firstTokenMs: number | null = null;
     let tools = 0;
     let tokens: Usage | undefined;
@@ -450,7 +454,7 @@ export function createController(options: {
    * Ajanın (veya şefin) konuşma boyunca süren oturumunda bir tur. İşe görmediği turlar ve o zamandan beri değişen dosyalar verilir.
    * CLI oturumu bulamadıysa istek hiç çalışmamıştır: geçmişle birlikte yeni oturumda bir kez daha sorulur.
    */
-  async function converse(run: Run, talk: Talk, work: (link: Link, history: string) => Promise<Outcome>): Promise<Outcome> {
+  async function converse(run: Run, talk: Talk, work: (link: Link, history: string, moved: readonly string[]) => Promise<Outcome>): Promise<Outcome> {
     const { key, provider, taskId, base, model = null } = talk;
     const turns = store.current().history;
     let session = providers.get(provider)?.capabilities.resume ? sessions.get(key) : undefined;
@@ -463,12 +467,12 @@ export function createController(options: {
         info(`Uyarı: ${key} konuşması uzun (~${Math.round(context / 1000)} bin token) ve önbelleği soğudu; yeni konuda /new daha ucuzdur`);
       }
     }
-    const moved = session?.version ? changedNote(await workspace.changed(session.version, base)) : '';
-    let outcome = await work(session ? { sessionId: session.id } : {}, [historyFor(taskId, unseen(turns, session, key)), moved].filter(Boolean).join('\n\n'));
+    const moved = session?.version ? await workspace.changed(session.version, base) : [];
+    let outcome = await work(session ? { sessionId: session.id } : {}, [historyFor(taskId, unseen(turns, session, key)), changedNote(moved)].filter(Boolean).join('\n\n'), moved);
     if (session && outcome.type === 'error' && outcome.code === 'session_lost') {
       if (sessions.get(key) === session) sessions.delete(key);
       store.task(taskId, { error: undefined, endedAt: undefined, notice: undefined }, true);
-      outcome = await work({}, historyFor(taskId, turns));
+      outcome = await work({}, historyFor(taskId, turns), []);
     }
     if (outcome.type === 'done') {
       strikes.delete(key);
@@ -564,7 +568,7 @@ export function createController(options: {
   const kit: Kit = {
     store, workspace, info, fail, errorText, abortable, view, finishTask, read, snapshot, save, answer, structured, openReview, profile, chiefProfile, seatProfile, converse,
     random: options.random ?? Math.random, graceMs: options.graceMs ?? 60_000,
-    fits: (id) => !near(id), tight: (id) => isTight(store.current().quotas[id]),
+    takesFiles: (id) => providers.get(id)?.capabilities.takesFiles ?? false, fits: (id) => !near(id), tight: (id) => isTight(store.current().quotas[id]),
     async backupChief(run: Run): Promise<Chief | undefined> {
       const id = CHIEFS.find((c) => c !== run.chief.id)!;
       if (near(id) || run.spent.has(id) || !usable(await health(id, run.signal))) return undefined;

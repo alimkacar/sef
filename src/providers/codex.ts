@@ -13,6 +13,7 @@ type Msg = Record<string, any>;
 
 const DISABLED_FEATURES = [
   'apps', 'plugins', 'multi_agent', 'browser_use', 'computer_use', 'image_generation', 'view_image',
+  'goals', // uzun soluklu hedef aracı; tanımı her istekte gider
 ];
 
 export interface CodexOptions {
@@ -72,7 +73,7 @@ export function isolationArgs(servers: string[], profile: string[]): string[] {
 
 export class CodexProvider implements Provider {
   readonly id = 'codex' as const;
-  readonly capabilities = { resume: true, schemaInSession: true, efforts: EFFORTS };
+  readonly capabilities = { resume: true, schemaInSession: true, takesFiles: true, efforts: EFFORTS };
   private readonly profile: string[];
   private readonly command: string[];
   private readonly env: NodeJS.ProcessEnv;

@@ -66,10 +66,10 @@ export const revisePrompt = (note: string): string => [
 ].join('\n\n');
 
 /** fresh: ajan bu işte daha önce öneri yazmadı, plan veya görev yapmadı. */
-export function workPrompt(input: { task: Task; plan: Plan; fresh: boolean; /** önceki ajanın yarım bıraktığı diff */ left?: string; history: string; results: readonly Result[]; conflicts: readonly string[] }): string {
+export function workPrompt(input: { task: Task; plan: Plan; fresh: boolean; files: readonly FileSlice[]; /** önceki ajanın yarım bıraktığı diff */ left?: string; history: string; results: readonly Result[]; conflicts: readonly string[] }): string {
   const { task, plan } = input;
   return requestPrompt({
-    history: input.history, results: [...input.results, ...(input.left ? [{ label: 'yarım kalan çalışma', text: input.left }] : [])],
+    history: input.history, slices: input.files, results: [...input.results, ...(input.left ? [{ label: 'yarım kalan çalışma', text: input.left }] : [])],
     instruction: [
       input.fresh ? '' : 'Plan onaylandı. Önceki önerinde plandan ayrılan ne varsa bırak; yalnız aşağıdaki görevi yap.',
       `Genel hedef: ${plan.goal}`,
@@ -77,6 +77,7 @@ export function workPrompt(input: { task: Task; plan: Plan; fresh: boolean; /** 
       plan.decisions.length ? `Alınan kararlar:\n- ${plan.decisions.map((d) => `${d.topic}: ${d.decision}`).join('\n- ')}` : '',
       `Görevin: ${task.title}\n${task.instruction}`,
       task.files.length ? `Beklenen dosyalar: ${task.files.join(', ')}` : '',
+      input.files.length ? 'DOSYA blokları klasöründeki güncel hallerdir; yeniden okumadan düzenle.' : '',
       task.acceptance.length ? `Bitti sayılması için:\n- ${task.acceptance.join('\n- ')}` : '',
       input.conflicts.length ? `Önceki görevler birleştirilirken şu dosyalarda çakışma işareti kaldı, önce onları çöz: ${input.conflicts.join(', ')}` : '',
       plan.tasks.length > 1 ? 'Diğer görevler başka ajanlarda, aynı anda sürüyor; onların dosyalarına dokunma. Eksik kalan parçaları şef birleştirirken tamamlayacak.' : '',

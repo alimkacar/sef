@@ -228,6 +228,25 @@ it('kota: dar olan şefe söylenir, dolu üyenin yerine yedek girer, son bilinen
   expect(loadQuotas(quotaPath).claude!.windows[0]!.usedPercent).toBe(75);
 });
 
+it('görevin dosyaları hazır gelir: yeni oturumda hepsi, sürende yalnız değişenler; Claude kendisi okur', async () => {
+  const files = { files: ['a.ts', 'b.ts', 'yeni.ts'] };
+  const kit = team({ chief: structured(plan([task('g1', 'codex', files)]), 'sef'), g1: reply('baktım', 'c1') });
+  const work = async () => {
+    kit.controller.submit('/orch iş');
+    await settled(kit.controller);
+    return kit.calls.findLast((c) => c.taskId === 'g1')!.prompt;
+  };
+  const shown = (prompt: string) => ['const a = 1', 'const b = 2'].map((text) => prompt.includes(text));
+  expect(shown(await work())).toEqual([true, true]);
+  writeFileSync(join(kit.root, 'b.ts'), 'const b = 2; // elle\n');
+  expect(shown(await work())).toEqual([false, true]);
+
+  const claude = team({ chief: structured(plan([task('g1', 'claude', files), task('g2', 'codex')])) });
+  claude.controller.submit('/orch iş');
+  await settled(claude.controller);
+  expect(shown(claude.calls.find((c) => c.taskId === 'g1')!.prompt)).toEqual([false, false]);
+});
+
 it('klon kararı yolun gerçek diskine göre verilir', () => {
   const mounts = '/dev/disk3s1s1 on / (apfs, sealed, local, read-only)\n/dev/disk3s5 on /System/Volumes/Data (apfs, local)\n/dev/disk5s1 on /Volumes/USB Disk (exfat, local, noowners)\n';
   expect(['/Users/a/p', '/Volumes/USB Disk/p', '/Volumes/USB Diskim'].map((p) => fileSystemOf(p, mounts))).toEqual(['apfs', 'exfat', 'apfs']);

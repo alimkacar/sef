@@ -4,6 +4,7 @@ import {
 } from '../contracts/index.js';
 import type { z } from 'zod';
 import type { Outcome } from './call.js';
+import { deskFiles } from '../workspace/context.js';
 import { validatePlan } from './plan.js';
 import { chiefKey, type SessionKey } from './history.js';
 import { changedNote, requestPrompt, type Result } from './prompts.js';
@@ -42,7 +43,8 @@ export interface Kit {
   seatProfile(run: Run, id: ProviderId): Profile;
   chiefProfile(run: Run): Profile;
   /** Konuşma boyunca süren oturumda bir tur; history yalnız oturumun görmediklerini taşır. */
-  converse(run: Run, talk: Talk, work: (link: Link, history: string) => Promise<Outcome>): Promise<Outcome>;
+  converse(run: Run, talk: Talk, work: (link: Link, history: string, moved: readonly string[]) => Promise<Outcome>): Promise<Outcome>;
+  takesFiles(id: ProviderId): boolean;
   answer(run: Run, id: string, provider: ProviderId, input: Ask): Promise<Outcome>;
   structured<T>(run: Run, id: string, provider: ProviderId, input: Omit<Ask, 'toSummary'> & {
     schema: z.ZodType<T>; json: JsonSchema; check?: (value: T) => string[];
@@ -204,12 +206,17 @@ export function createTeam(kit: Kit) {
         const conflicts = await workspace.merge(lane.desk, needed.map((r) => r.version));
         // Masanın gerçek başlangıcı: ajan, bildiği dosyalardan hangisini başkasının değiştirdiğini öğrenir.
         const start = needed.length ? (await workspace.save(lane.desk, 'önceki görevler')).version : lane.version ?? base;
-        const work = (link: Link, history: string) => kit.answer(run, task.id, provider, {
+        const work = async (link: Link, history: string, moved: readonly string[]) => kit.answer(run, task.id, provider, {
           profile, desk, link,
-          prompt: workPrompt({ task, plan, history, left, fresh: !lane.used || !link.sessionId, conflicts, results: needed.map((r) => ({ label: r.id, text: r.text })) }),
+          prompt: workPrompt({
+            // Ajanın bilmediği veya eskiyen görev dosyaları hazır gelir: okumak için ayrı adım harcamaz.
+            files: kit.takesFiles(provider) ? await deskFiles(desk, link.sessionId ? task.files.filter((f) => moved.includes(f)) : task.files) : [],
+            task, plan, history, left, fresh: !lane.used || !link.sessionId, conflicts, results: needed.map((r) => ({ label: r.id, text: r.text })),
+          }),
         });
+        const alone = (link: Link, moved: readonly string[]) => work(link, changedNote(moved), moved);
         const outcome = lane.key ? await kit.converse(run, { key: lane.key, provider, taskId: task.id, model: profile.model, base: start }, work)
-          : await work(lane.session, lane.version ? changedNote(await workspace.changed(lane.version, start)) : '');
+          : await alone(lane.session, lane.version ? await workspace.changed(lane.version, start) : []);
         if (outcome.type !== 'done') {
           // Yarım iş yeni ajana diff olarak gider, dosyalarına karışmaz: derlenmeyen kodu ayıklamak zorunda kalmasın.
           const half = isSpent(run, provider, outcome) ? await workspace.save(lane.desk, 'yarım kalan') : undefined;

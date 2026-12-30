@@ -40,6 +40,10 @@ const profileOf = (req: Pick<ProviderRequest, 'model' | 'effort' | 'system' | 's
  */
 export const settingsFor = (access: Access | undefined): string => JSON.stringify({
   disableAllHooks: true,
+  // Aşağıdaki iki ayar yalnız başlangıç metnini kısaltır; bu metin oturumdaki her araç adımında yeniden okunur.
+  // Commit ve PR yönergesi: ajanlar commit yapmaz. Skill listesi: ad ve ilk cümle seçmeye yeter, tamamı skill açılınca yüklenir.
+  includeGitInstructions: false,
+  skillListingMaxDescChars: 200,
   permissions: {
     // Bash serbesttir çünkü her komut sandbox'tadır ve dışında çalıştırma kapalıdır (allowUnsandboxedCommands).
     allow: ['Bash', 'Edit(./**)', 'Skill', ...SKILL_DIRS.map((d) => `Read(${d}/**)`), 'Read(~/.claude/plugins/**)'],
@@ -77,7 +81,7 @@ interface Session extends Pooled {
 
 export class ClaudeProvider implements Provider {
   readonly id = 'claude' as const;
-  readonly capabilities = { resume: true, schemaInSession: false, efforts: EFFORTS };
+  readonly capabilities = { resume: true, schemaInSession: false, takesFiles: false, efforts: EFFORTS };
   private readonly command: string[];
   private readonly group: ProcGroup;
   private readonly pool: Pool<Session>;
@@ -231,7 +235,7 @@ export class ClaudeProvider implements Provider {
       ...(profile.model ? ['--model', profile.model] : []),
       ...(profile.effort ? ['--effort', profile.effort] : []),
       '--strict-mcp-config',
-      '--tools', 'Read,Grep,Glob,Skill,Edit,Write,Bash',
+      '--tools', 'Read,Skill,Edit,Write,Bash', // arama ve listeleme Bash ile yapılır (rg, grep, git ls-files)
       '--permission-mode', 'dontAsk',
       '--setting-sources', trusted(this.options.access?.root) ? 'user,project' : 'user',
       '--settings', settingsFor(this.options.access),

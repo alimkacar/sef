@@ -52,8 +52,10 @@ export function unseen(turns: readonly Turn[], session: Session | undefined, key
   const { at, mode, decision } = last;
   // Şef planı ve özeti kendisi yazdı; yalnız kullanıcının kararını bilmez.
   if (key.startsWith('sef-')) return decision ? [{ at, mode, decision, prompt: '', summary: '', tasks: [] }, ...rest] : rest;
+  // Kendi görevini plandan almıştı: planın tamamı yeniden gönderilmez, birleşik sonuç gönderilir.
+  const { plan: _, ...seen } = last;
   const others = last.tasks.filter((t) => t.provider !== key);
-  return others.length || decision ? [{ ...last, prompt: '', tasks: others }, ...rest] : rest;
+  return others.length || decision ? [{ ...seen, prompt: '', tasks: others }, ...rest] : rest;
 }
 
 /** Klasör başına konuşma dosyaları. dir yoksa hiçbir şey saklanmaz. */

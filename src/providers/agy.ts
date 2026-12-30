@@ -46,7 +46,7 @@ const keyOf = (req: Launch): string => JSON.stringify([req.model, req.effort, re
 
 export class AgyProvider implements Provider {
   readonly id = 'agy' as const;
-  readonly capabilities = { resume: true, schemaInSession: false, efforts: EFFORTS.filter((e) => e !== 'max') };
+  readonly capabilities = { resume: true, schemaInSession: false, takesFiles: true, efforts: EFFORTS.filter((e) => e !== 'max') };
   private readonly command: string[];
   private readonly group: ProcGroup;
   private readonly pool: Pool<Session>;

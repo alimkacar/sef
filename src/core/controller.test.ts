@@ -99,7 +99,7 @@ describe('tek ajan', () => {
     expect(decisions.map((m) => m.decision)).toEqual(['applied', 'applied', 'undone', 'undone']);
     expect(decisions[0]).toMatchObject({ provider: 'claude', files: 2, mode: 'direct', waitedMs: expect.any(Number) });
   });
-  it("CLI'ın yüklemediği proje yönergesi yeni oturumda bir kez verilir", async () => {
+  it("yeni oturum dosya haritasını ve CLI'ın yüklemediği yönergeyi bir kez alır", async () => {
     const kit = setup((p) => { p.claude.script = reply('tamam', 's1'); p.codex.script = reply('tamam', 's2'); });
     Object.assign(kit.providers.codex, { rules: () => ['AGENTS.md'] });
     writeFileSync(join(kit.root, 'AGENTS.md'), 'KURAL BİR\n');
@@ -107,6 +107,7 @@ describe('tek ajan', () => {
     for (const text of ['bir', 'iki', '/codex üç']) { kit.controller.submit(text); await settled(kit.controller); }
     expect(kit.providers.claude.calls.map((c) => c.prompt.split('KURAL BİR').length - 1)).toEqual([1, 0]);
     expect(kit.providers.codex.calls[0]!.prompt).not.toContain('KURAL');
+    expect(kit.providers.claude.calls.map((c) => c.prompt.includes('./: AGENTS.md CLAUDE.md a.ts b.ts'))).toEqual([true, false]);
   });
   it('@dosya istekten önce gelir; okunamayan çağrı yapmadan hata verir', async () => {
     const { providers, controller } = setup();

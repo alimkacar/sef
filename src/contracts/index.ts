@@ -90,6 +90,7 @@ export interface Provider {
   readonly capabilities: {
     resume: boolean;
     /** schema, süren oturumun cache'ini bozmadan bayrakla verilebilir; yoksa şema istemdedir. */ schemaInSession: boolean;
+    /** İçeriği istemde verilen dosyayı kendi aracıyla okumadan düzenleyebilir (Claude'un Edit'i önce Read ister). */ takesFiles: boolean;
     /** Kabul edilen düzeyler, artan sırada. */ efforts: readonly Effort[];
   };
   /** Kurulum ve giriş denetimi; model çağrısı yapmaz, sonucu önbelleklenebilir. */

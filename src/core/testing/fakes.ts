@@ -59,7 +59,7 @@ export class FakeProvider implements Provider {
   constructor(readonly id: ProviderId) {
     this.script = reply(`${id} yanıtı`);
     const efforts: readonly Effort[] = id === 'agy' ? EFFORTS.slice(0, -1) : EFFORTS;
-    this.capabilities = { resume: true, schemaInSession: id === 'codex', efforts };
+    this.capabilities = { resume: true, schemaInSession: id === 'codex', takesFiles: id !== 'claude', efforts };
   }
   async probe() { return this.health; }
   async quota() { return this.limit; }
